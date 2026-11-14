@@ -43,3 +43,7 @@ build/
 
 # Test files
 !**/tests/**/output/*.out
+
+# Temporary documents
+.superpowers/
+superpowers/
