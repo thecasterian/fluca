@@ -46,9 +46,10 @@ typedef struct {
   void                        *fn_ctx;     /* user context for fn */
   FlucaFDBCValueFn            *fn_dot;     /* time derivative of fn (NULL = use finite difference) */
   void                        *fn_dot_ctx; /* user context for fn_dot */
-  FlucaFD                      op;         /* value as a linear operator on the input, referenced (NULL = use fn or value). Its output
-                                              location is the boundary location of the closure, and its boundary conditions on the
-                                              components it reads must equal the host's */
+  FlucaFD                      op;         /* value as a linear operator on the input, referenced (NULL = use fn or value). On the
+                                              host's Mesh, with its output location the boundary location of the closure. Its own
+                                              boundary conditions close its stencil; the boundary points it leaves are evaluated with
+                                              the host's conditions, which must equal its own there */
 } FlucaFDBoundaryCondition;
 
 /* Stencil point types */

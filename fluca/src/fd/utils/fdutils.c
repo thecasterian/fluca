@@ -448,7 +448,8 @@ static PetscErrorCode ClearTVDPair_Private(PetscInt npoints, FlucaFDStencilPoint
    conditions, so those must equal op's */
 static PetscErrorCode AppendBoundaryValueOperator_Private(FlucaFD fd, const FlucaFDBoundaryCondition bcs[][2 * FLUCAFD_MAX_DIM], FlucaFD op, const FlucaFDStencilPoint *bnd_point, PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
 {
-  FlucaFDStencilPoint op_points[FLUCAFD_MAX_STENCIL_SIZE], new_point;
+  FlucaFDStencilPoint op_points[FLUCAFD_MAX_STENCIL_SIZE];
+  FlucaFDStencilPoint new_point;
   PetscInt            op_npoints, p;
   const FlucaFDBoundaryCondition(*op_bcs)[2 * FLUCAFD_MAX_DIM];
 

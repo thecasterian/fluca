@@ -54,8 +54,12 @@ static PetscErrorCode FlucaFDSetUp_SecondOrderTVD(FlucaFD fd)
 {
   FlucaFD_SecondOrderTVD *tvd = (FlucaFD_SecondOrderTVD *)fd->data;
   DMStagStencilLocation   expected_output_loc;
+  PetscInt                f;
 
   PetscFunctionBegin;
+  /* The gradient of the limiter reads one component, so it cannot follow a value operator onto others */
+  for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f) PetscCheck(!fd->bcs[fd->input_c][f].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "FLUCAFDSECONDORDERTVD does not support boundary value operators");
+
   /* Validate input/output locations */
   PetscCheck(fd->input_loc == DMSTAG_ELEMENT, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Input location must be DMSTAG_ELEMENT for TVD interpolation");
 

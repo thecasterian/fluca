@@ -63,6 +63,8 @@ PetscErrorCode FlucaFDSetBoundaryConditions(FlucaFD fd, PetscInt component, cons
 
     if (!op) continue;
     PetscValidHeaderSpecific(op, FLUCAFD_CLASSID, 3);
+    PetscCheck(op != fd, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A FlucaFD cannot be its own boundary value operator");
+    PetscCheck(op->mesh == fd->mesh, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "A boundary value operator must be on the same Mesh as its host");
     PetscCheck(bcs[f].type == FLUCAFD_BC_DIRICHLET || bcs[f].type == FLUCAFD_BC_NEUMANN, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator needs a Dirichlet or Neumann condition");
     PetscCheck(bcs[f].value == 0. && !bcs[f].fn && !bcs[f].fn_dot, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator excludes value, fn and fn_dot");
     for (c = 0; c < FLUCAFD_MAX_COMPONENT; ++c)

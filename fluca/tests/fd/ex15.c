@@ -6,10 +6,12 @@
 
 static const char help[] = "Test boundary values given as a FlucaFD operator on the input\n"
                            "Options:\n"
-                           "  -test_case <interior|corner|low|nonuniform|pattern> : interpolate u to the x-faces with the Neumann value du/dx = -dv/dy\n"
+                           "  -test_case <interior|corner|low|nonuniform|pattern|reject> : interpolate u to the x-faces with the Neumann value du/dx = -dv/dy\n"
                            "                                                        at the outlet, with the outlet on the right or on the left,\n"
                            "                                                        a nonzero wall value of v, a stretched x grid, or compare the\n"
-                           "                                                        pattern of the operator with its values\n";
+                           "                                                        pattern of the operator with its values, or check that a\n"
+                           "                                                        value operator on the host itself, on another Mesh, or\n"
+                           "                                                        under a TVD operator is rejected\n";
 
 /* u = -(1 - 2y) x and v = vw + y (1 - y): div u = 0 */
 static PetscErrorCode UExact_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
@@ -148,6 +150,48 @@ static PetscErrorCode PrintFaceValues_Private(DM dm, PetscInt i, Vec y)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* A value operator must not be its own host, must live on the host's Mesh, and is not supported under a TVD operator */
+static PetscErrorCode TestReject_Private(DM dm, Mesh mesh, const FlucaFDBoundaryCondition ubcs[])
+{
+  FlucaFDBoundaryCondition bcs[4];
+  DM                       dm2;
+  Mesh                     mesh2;
+  FlucaFD                  self, other, tvd;
+  PetscErrorCode           ierr;
+
+  PetscFunctionBeginUser;
+  PetscCall(PetscArraycpy(bcs, ubcs, 4));
+  PetscCall(FlucaFDDerivativeCreate(mesh, FLUCAFD_X, 0, 2, DMSTAG_ELEMENT, 0, DMSTAG_LEFT, 0, &self));
+  bcs[1].op = self;
+  PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+  ierr = FlucaFDSetBoundaryConditions(self, 0, bcs); /* expected to fail: the error code is the result under test */
+  PetscCall(PetscPopErrorHandler());
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Value operator on its own host: %s\n", ierr ? "rejected" : "accepted"));
+  PetscCall(FlucaFDDestroy(&self));
+
+  PetscCall(DMStagCreateCompatibleDMStag(dm, 0, 1, 2, 0, &dm2));
+  PetscCall(DMStagSetUniformCoordinatesProduct(dm2, 0., 1., 0., 1., 0., 0.));
+  PetscCall(MeshCartesianCreate(dm2, &mesh2));
+  PetscCall(MeshSetUp(mesh2));
+  PetscCall(FlucaFDDerivativeCreate(mesh2, FLUCAFD_X, 0, 2, DMSTAG_ELEMENT, 0, DMSTAG_LEFT, 0, &other));
+  PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+  ierr = FlucaFDSetBoundaryConditions(other, 0, ubcs); /* expected to fail: the error code is the result under test */
+  PetscCall(PetscPopErrorHandler());
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Value operator on another Mesh: %s\n", ierr ? "rejected" : "accepted"));
+  PetscCall(FlucaFDDestroy(&other));
+  PetscCall(MeshDestroy(&mesh2));
+  PetscCall(DMDestroy(&dm2));
+
+  PetscCall(FlucaFDSecondOrderTVDCreate(mesh, FLUCAFD_X, 0, 0, &tvd));
+  PetscCall(FlucaFDSetBoundaryConditions(tvd, 0, ubcs));
+  PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+  ierr = FlucaFDSetUp(tvd); /* expected to fail: the error code is the result under test */
+  PetscCall(PetscPopErrorHandler());
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Value operator under a TVD operator: %s\n", ierr ? "rejected" : "accepted"));
+  PetscCall(FlucaFDDestroy(&tvd));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 int main(int argc, char **argv)
 {
   DM                       dm;
@@ -205,7 +249,9 @@ int main(int argc, char **argv)
   PetscCall(FlucaFDSetBoundaryConditions(host, 1, vbcs));
   PetscCall(FlucaFDSetUp(host));
 
-  if (pattern) {
+  if (!strcmp(test_case, "reject")) {
+    PetscCall(TestReject_Private(dm, mesh, ubcs));
+  } else if (pattern) {
     PetscCall(ComparePatternWithValues_Private(dm, host));
   } else {
     PetscCall(PrintRow_Private(host, ib, !strcmp(test_case, "corner") ? 0 : 1));
@@ -230,6 +276,11 @@ int main(int argc, char **argv)
 }
 
 /*TEST
+
+  test:
+    suffix: reject
+    nsize: 1
+    args: -test_case reject
 
   test:
     suffix: interior
