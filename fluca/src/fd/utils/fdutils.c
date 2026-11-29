@@ -443,6 +443,45 @@ static PetscErrorCode ClearTVDPair_Private(PetscInt npoints, FlucaFDStencilPoint
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* Replace the boundary point bnd_point, whose condition takes its value from the operator op, with op's stencil at that
+   point scaled by the point's weight. op's own closure may leave boundary points: the host evaluates them with its own
+   conditions, so those must equal op's */
+static PetscErrorCode AppendBoundaryValueOperator_Private(FlucaFD fd, const FlucaFDBoundaryCondition bcs[][2 * FLUCAFD_MAX_DIM], FlucaFD op, const FlucaFDStencilPoint *bnd_point, PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
+{
+  FlucaFDStencilPoint op_points[FLUCAFD_MAX_STENCIL_SIZE];
+  FlucaFDStencilPoint new_point;
+  PetscInt            op_npoints, p;
+  PetscInt            c, f;
+  const FlucaFDBoundaryCondition(*op_bcs)[2 * FLUCAFD_MAX_DIM];
+
+  PetscFunctionBegin;
+  PetscCheck(op->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Boundary value operator is not set up");
+  /* Checked here too, not only when op is attached: op may have been given value operators after that */
+  for (c = 0; c < FLUCAFD_MAX_COMPONENT; ++c)
+    for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f) PetscCheck(!op->bcs[c][f].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator may not have boundary value operators itself");
+  PetscCheck(op->output_loc == bnd_point->loc, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "Boundary value operator outputs at %s, but the boundary point is at %s", DMStagStencilLocations[op->output_loc], DMStagStencilLocations[bnd_point->loc]);
+  PetscCall(FlucaFDGetStencil_Internal(op, 0., bnd_point->i, bnd_point->j, bnd_point->k, pattern, &op_npoints, op_points));
+  PetscCall(FlucaFDGetBoundaryConditions_Internal(op, bnd_point->i, bnd_point->j, bnd_point->k, &op_bcs));
+  for (p = 0; p < op_npoints; ++p) {
+    const FlucaFDStencilPoint *pt = &op_points[p];
+
+    PetscCheck(pt->type == FLUCAFD_STENCIL_GRID || pt->type == FLUCAFD_STENCIL_BOUNDARY, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "A boundary value operator may only have grid and boundary points");
+    PetscCheck(pt->nscales == 0 && pt->ntvds == 0, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "A boundary value operator may not have unresolved scale or TVD references");
+    if (pt->type == FLUCAFD_STENCIL_BOUNDARY) {
+      const FlucaFDBoundaryCondition *hb = &bcs[pt->c][pt->boundary_face], *ob = &op_bcs[pt->c][pt->boundary_face];
+
+      PetscCheck(hb->type == ob->type && hb->value == ob->value && hb->fn == ob->fn && hb->fn_ctx == ob->fn_ctx, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "Boundary condition of component %" PetscInt_FMT " on face %" PetscInt_FMT " differs between the host and its boundary value operator", pt->c, pt->boundary_face);
+    }
+    new_point         = *pt;
+    new_point.v       = pt->v * bnd_point->v;
+    new_point.nscales = bnd_point->nscales;
+    PetscCall(PetscArraycpy(new_point.scales, bnd_point->scales, bnd_point->nscales));
+    new_point.ntvds = 0;
+    PetscCall(FlucaFDAddStencilPoint_Internal(&new_point, npoints, points));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 PetscErrorCode FlucaFDRemoveOffGridPoints_Internal(FlucaFD fd, const FlucaFDBoundaryCondition bcs[][2 * FLUCAFD_MAX_DIM], PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
 {
   PetscInt       iter;
@@ -587,7 +626,8 @@ PetscErrorCode FlucaFDRemoveOffGridPoints_Internal(FlucaFD fd, const FlucaFDBoun
         new_point.boundary_face = 2 * off_dir + (is_low ? 0 : 1);
         new_point.v             = off_point.v * extrap_coeffs[0];
         new_point.ntvds         = 0;
-        PetscCall(FlucaFDAddStencilPoint_Internal(&new_point, npoints, points));
+        if (bcs[off_point.c][new_point.boundary_face].op) PetscCall(AppendBoundaryValueOperator_Private(fd, bcs, bcs[off_point.c][new_point.boundary_face].op, &new_point, pattern, npoints, points));
+        else PetscCall(FlucaFDAddStencilPoint_Internal(&new_point, npoints, points));
 
         /* Add on-grid points to stencil */
         for (n = 0; n < stencil_size - 1; ++n) {
@@ -640,7 +680,8 @@ PetscErrorCode FlucaFDRemoveOffGridPoints_Internal(FlucaFD fd, const FlucaFDBoun
         new_point.boundary_face = 2 * off_dir + (is_low ? 0 : 1);
         new_point.v             = off_point.v / a_off;
         new_point.ntvds         = 0;
-        PetscCall(FlucaFDAddStencilPoint_Internal(&new_point, npoints, points));
+        if (bcs[off_point.c][new_point.boundary_face].op) PetscCall(AppendBoundaryValueOperator_Private(fd, bcs, bcs[off_point.c][new_point.boundary_face].op, &new_point, pattern, npoints, points));
+        else PetscCall(FlucaFDAddStencilPoint_Internal(&new_point, npoints, points));
 
         /* Add on-grid points to stencil */
         for (n = 0; n < stencil_size - 1; ++n) {

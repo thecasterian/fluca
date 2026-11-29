@@ -5,7 +5,8 @@
 static const char help[] = "Test Phys: material properties and the field table of the solution DM\n"
                            "Options:\n"
                            "  -dim <int>      : spatial dimension, 2 or 3 (default: 2)\n"
-                           "  -custom_fields  : remove VelocityNormal, declare a Temperature field, and print the field table again\n";
+                           "  -custom_fields  : remove VelocityNormal, declare a Temperature field, and print the field table again\n"
+                           "  -outflow_ctx    : check that an outflow boundary condition with a context is rejected\n";
 
 static PetscErrorCode PrintFields_Private(Phys phys, PetscInt dim)
 {
@@ -40,12 +41,13 @@ int main(int argc, char **argv)
   PetscReal   rho, mu;
   PetscScalar value;
   PetscInt    dim           = 2, f;
-  PetscBool   custom_fields = PETSC_FALSE;
+  PetscBool   custom_fields = PETSC_FALSE, outflow_ctx = PETSC_FALSE;
 
   PetscFunctionBeginUser;
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
   PetscCall(PetscOptionsGetInt(NULL, NULL, "-dim", &dim, NULL));
   PetscCall(PetscOptionsGetBool(NULL, NULL, "-custom_fields", &custom_fields, NULL));
+  PetscCall(PetscOptionsGetBool(NULL, NULL, "-outflow_ctx", &outflow_ctx, NULL));
 
   if (dim == 2) PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 4, 4, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 1, NULL, NULL, &dm));
   else PetscCall(DMStagCreate3d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 4, 4, 4, PETSC_DECIDE, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 0, 1, DMSTAG_STENCIL_STAR, 1, NULL, NULL, NULL, &dm));
@@ -76,6 +78,22 @@ int main(int argc, char **argv)
   bc.ctx        = NULL;
   bc.fn_dot     = NULL;
   bc.fn_dot_ctx = NULL;
+  if (outflow_ctx) {
+    PhysBC         obc = {PHYS_BC_OUTFLOW, NULL, NULL, NULL, NULL};
+    PetscErrorCode ierr;
+
+    obc.ctx = &mu;
+    PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+    ierr = PhysSetBoundaryCondition(phys, 1, obc); /* expected to fail: the error code is the result under test */
+    PetscCall(PetscPopErrorHandler());
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Outflow with ctx: %s\n", ierr ? "rejected" : "accepted"));
+    obc.ctx        = NULL;
+    obc.fn_dot_ctx = &mu;
+    PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
+    ierr = PhysSetBoundaryCondition(phys, 1, obc); /* expected to fail: the error code is the result under test */
+    PetscCall(PetscPopErrorHandler());
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Outflow with fn_dot_ctx: %s\n", ierr ? "rejected" : "accepted"));
+  }
   for (f = 0; f < 2 * dim; f++) PetscCall(PhysSetBoundaryCondition(phys, f, bc));
 
   PetscCall(PhysSetFromOptions(phys));
@@ -117,5 +135,10 @@ int main(int argc, char **argv)
     suffix: view_ascii
     nsize: 1
     args: -phys_view
+
+  test:
+    suffix: outflow_ctx
+    nsize: 1
+    args: -outflow_ctx
 
 TEST*/

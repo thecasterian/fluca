@@ -60,14 +60,19 @@ struct _p_NS {
   Vec sol0; /* solution vector at the beginning of the time step */
 
   /* Spatial operators, built by NSSetUpSpatialOperators_Internal() -------- */
-  NS_BCAdapter bcadapters[PHYS_MAX_DIM][PHYS_MAX_FACES]; /* [velocity component][face] */
-  FlucaFD      fd_negmu[PHYS_MAX_DIM][PHYS_MAX_DIM];     /* [d][e]: -mu d(u_d)/dx_e, nested in fd_laplacian[d] */
-  FlucaFD      fd_laplacian[PHYS_MAX_DIM];               /* sum_e d/dx_e(-mu d(u_d)/dx_e) */
-  FlucaFD      fd_grad_p[PHYS_MAX_DIM];                  /* dp/dx_d at cells, no BC (one-sided at walls) */
-  FlucaFD      fd_negT[PHYS_MAX_DIM];                    /* -T: two-point u_e -> faces normal to e, velocity BCs */
-  FlucaFD      fd_D;                                     /* sum_e d/dx_e(U_e): faces -> pressure rows */
-  Mat          negR;                                     /* (-T) G_c + G^st, unscaled */
-  Vec          zero;                                     /* evaluates the boundary (affine) part of an operator */
+  NS_BCAdapter   bcadapters[PHYS_MAX_DIM][PHYS_MAX_FACES]; /* [velocity component][face] */
+  FlucaFD        fd_negmu[PHYS_MAX_DIM][PHYS_MAX_DIM];     /* [d][e]: -mu d(u_d)/dx_e, nested in fd_laplacian[d] */
+  FlucaFD        fd_laplacian[PHYS_MAX_DIM];               /* sum_e d/dx_e(-mu d(u_d)/dx_e) */
+  FlucaFD        fd_grad_p[PHYS_MAX_DIM];                  /* dp/dx_d at cells, no BC (one-sided at walls) */
+  FlucaFD        fd_negT[PHYS_MAX_DIM];                    /* -T: two-point u_e -> faces normal to e, velocity BCs */
+  FlucaFD        fd_D;                                     /* sum_e d/dx_e(U_e): faces -> pressure rows */
+  Mat            negR;                                     /* (-T) G_c + G^st, unscaled */
+  PetscInt       outflow_dir;                              /* direction normal to the outflow faces; -1 if none */
+  FlucaFD        fd_outflow_div;                           /* -sum_t d(u_t)/dx_t at faces normal to outflow_dir; NULL if none */
+  PetscInt       n_outflow;                                /* number of locally owned outflow faces */
+  DMStagStencil *outflow_faces;                            /* their face-velocity rows */
+  PetscScalar   *outflow_ab;                               /* weight a_b of the boundary value p'_b in the G^st row of each */
+  Vec            zero;                                     /* evaluates the boundary (affine) part of an operator */
 
   /* Solver --------------------------------------------------------------- */
   SNES         snes;      /* non-linear solver */

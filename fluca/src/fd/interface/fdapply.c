@@ -45,7 +45,7 @@ PetscErrorCode FlucaFDGetStencilRaw(FlucaFD fd, PetscInt i, PetscInt j, PetscInt
 
 /* With pattern true, scale and TVD refs are left unevaluated and coefficients that may change at run time keep their
    points (both TVD upwind candidates stay grid points): only zeros that come from fixed data are removed */
-static PetscErrorCode GetStencil_Private(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j, PetscInt k, PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
+PetscErrorCode FlucaFDGetStencil_Internal(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j, PetscInt k, PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
 {
   FlucaFDStencilPoint merged[FLUCAFD_MAX_STENCIL_SIZE];
   PetscInt            merged_npoints, c;
@@ -54,6 +54,15 @@ static PetscErrorCode GetStencil_Private(FlucaFD fd, PetscReal t, PetscInt i, Pe
   PetscFunctionBegin;
   PetscCall(FlucaFDGetStencilRaw(fd, i, j, k, pattern, npoints, points));
   PetscCall(FlucaFDGetBoundaryConditions_Internal(fd, i, j, k, &bcs));
+  /* The limiter gradient of a TVD operand closes with the operand's own conditions, which cannot follow a value
+     operator of the host: reject TVD refs under one, wherever the TVD operator sits in the host */
+  for (c = 0; c < *npoints; c++) {
+    PetscInt tc, f;
+
+    if (!points[c].ntvds) continue;
+    tc = points[c].tvds[0].fd_grad->input_c;
+    for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f) PetscCheck(!bcs[tc][f].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "FLUCAFDSECONDORDERTVD does not support boundary value operators, also when nested in another operator");
+  }
   PetscCall(FlucaFDRemoveOffGridPoints_Internal(fd, bcs, pattern, npoints, points));
   if (pattern) {
     for (c = 0; c < *npoints; c++) {
@@ -79,23 +88,58 @@ PetscErrorCode FlucaFDGetStencil(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
   PetscAssertPointer(npoints, 6);
   PetscAssertPointer(points, 7);
-  PetscCall(GetStencil_Private(fd, t, i, j, k, PETSC_FALSE, npoints, points));
+  PetscCall(FlucaFDGetStencil_Internal(fd, t, i, j, k, PETSC_FALSE, npoints, points));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The output of fd at (i, j, k) for the input x_arr, read through the local indices of input_dm */
+static PetscErrorCode EvaluateRow_Private(FlucaFD fd, PetscReal t, DM input_dm, const PetscScalar x_arr[], PetscInt i, PetscInt j, PetscInt k, PetscBool use_dot_bc, PetscScalar *result)
+{
+  FlucaFDStencilPoint points[FLUCAFD_MAX_STENCIL_SIZE];
+  DMStagStencil       stencil;
+  PetscInt            npoints, c, idx;
+  PetscScalar         bc_val;
+  const FlucaFDBoundaryCondition(*bcs)[2 * FLUCAFD_MAX_DIM];
+
+  PetscFunctionBegin;
+  *result = 0.;
+  PetscCall(FlucaFDGetStencil(fd, t, i, j, k, &npoints, points));
+  PetscCall(FlucaFDGetBoundaryConditions_Internal(fd, i, j, k, &bcs));
+  for (c = 0; c < npoints; ++c) {
+    switch (points[c].type) {
+    case FLUCAFD_STENCIL_GRID:
+      FlucaFDStencilPointToStencil(&points[c], &stencil);
+      PetscCall(DMStagStencilToIndexLocal(input_dm, fd->dim, 1, &stencil, &idx));
+      *result += points[c].v * x_arr[idx];
+      break;
+    case FLUCAFD_STENCIL_CONSTANT:
+      *result += points[c].v;
+      break;
+    case FLUCAFD_STENCIL_BOUNDARY:
+      if (use_dot_bc) {
+        PetscCall(FlucaFDEvaluateBCValueDot_Internal(fd, bcs, t, points[c].c, points[c].boundary_face, points[c].i, points[c].j, points[c].k, &bc_val));
+      } else {
+        PetscCall(FlucaFDEvaluateBCValue_Internal(fd, bcs, t, points[c].c, points[c].boundary_face, points[c].i, points[c].j, points[c].k, &bc_val));
+      }
+      *result += points[c].v * bc_val;
+      break;
+    case FLUCAFD_STENCIL_IB:
+      PetscCall(FlucaFDEvaluateIBValue_Internal(fd, t, &points[c], use_dot_bc, &bc_val));
+      *result += points[c].v * bc_val;
+      break;
+    }
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 static PetscErrorCode FlucaFDApply_Private(FlucaFD fd, PetscReal t, DM input_dm, DM output_dm, Vec x, Vec y, PetscBool use_dot_bc)
 {
-  Vec                 x_local, y_local;
-  const PetscScalar  *x_arr;
-  PetscScalar        *y_arr;
-  PetscInt            i_start, j_start, k_start, i_end, j_end, k_end;
-  PetscInt            i, j, k, c;
-  DMStagStencil       row, stencil;
-  FlucaFDStencilPoint points[FLUCAFD_MAX_STENCIL_SIZE];
-  PetscInt            npoints;
-  PetscInt            ir, idx;
-  PetscScalar         result, bc_val;
-  const FlucaFDBoundaryCondition(*bcs)[2 * FLUCAFD_MAX_DIM];
+  Vec                x_local, y_local;
+  const PetscScalar *x_arr;
+  PetscScalar       *y_arr;
+  PetscInt           i_start, j_start, k_start, i_end, j_end, k_end;
+  PetscInt           i, j, k, ir;
+  DMStagStencil      row;
 
   PetscFunctionBegin;
   /* Scatter input to local vector (fills ghost values) */
@@ -113,43 +157,13 @@ static PetscErrorCode FlucaFDApply_Private(FlucaFD fd, PetscReal t, DM input_dm,
   for (k = k_start; k < k_end; k++) {
     for (j = j_start; j < j_end; j++) {
       for (i = i_start; i < i_end; i++) {
-        result = 0.;
-
         row.i   = i;
         row.j   = j;
         row.k   = k;
         row.c   = fd->output_c;
         row.loc = fd->output_loc;
-        PetscCall(FlucaFDGetStencil(fd, t, i, j, k, &npoints, points));
-        PetscCall(FlucaFDGetBoundaryConditions_Internal(fd, i, j, k, &bcs));
-
-        for (c = 0; c < npoints; ++c) {
-          switch (points[c].type) {
-          case FLUCAFD_STENCIL_GRID:
-            FlucaFDStencilPointToStencil(&points[c], &stencil);
-            PetscCall(DMStagStencilToIndexLocal(input_dm, fd->dim, 1, &stencil, &idx));
-            result += points[c].v * x_arr[idx];
-            break;
-          case FLUCAFD_STENCIL_CONSTANT:
-            result += points[c].v;
-            break;
-          case FLUCAFD_STENCIL_BOUNDARY:
-            if (use_dot_bc) {
-              PetscCall(FlucaFDEvaluateBCValueDot_Internal(fd, bcs, t, points[c].c, points[c].boundary_face, points[c].i, points[c].j, points[c].k, &bc_val));
-            } else {
-              PetscCall(FlucaFDEvaluateBCValue_Internal(fd, bcs, t, points[c].c, points[c].boundary_face, points[c].i, points[c].j, points[c].k, &bc_val));
-            }
-            result += points[c].v * bc_val;
-            break;
-          case FLUCAFD_STENCIL_IB:
-            PetscCall(FlucaFDEvaluateIBValue_Internal(fd, t, &points[c], use_dot_bc, &bc_val));
-            result += points[c].v * bc_val;
-            break;
-          }
-        }
-
         PetscCall(DMStagStencilToIndexLocal(output_dm, fd->dim, 1, &row, &ir));
-        y_arr[ir] = result;
+        PetscCall(EvaluateRow_Private(fd, t, input_dm, x_arr, i, j, k, use_dot_bc, &y_arr[ir]));
       }
     }
   }
@@ -177,6 +191,8 @@ PetscErrorCode FlucaFDApply(FlucaFD fd, PetscReal t, DM input_dm, DM output_dm, 
 
 PetscErrorCode FlucaFDApplyDot(FlucaFD fd, PetscReal t, DM input_dm, DM output_dm, Vec x, Vec y)
 {
+  PetscInt c, f;
+
   PetscFunctionBegin;
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
   PetscValidHeaderSpecificType(input_dm, DM_CLASSID, 3, DMSTAG);
@@ -184,7 +200,45 @@ PetscErrorCode FlucaFDApplyDot(FlucaFD fd, PetscReal t, DM input_dm, DM output_d
   PetscValidHeaderSpecific(x, VEC_CLASSID, 5);
   PetscValidHeaderSpecific(y, VEC_CLASSID, 6);
   PetscCheck(fd->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "FlucaFD not setup");
+  for (c = 0; c < FLUCAFD_MAX_COMPONENT; ++c)
+    for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f) PetscCheck(!fd->bcs[c][f].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "FlucaFDApplyDot does not support boundary value operators");
   PetscCall(FlucaFDApply_Private(fd, t, input_dm, output_dm, x, y, PETSC_TRUE));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* y[r] = (fd x)(rows[r]) for n locally owned rows at the output location and component of fd, without forming the
+   output vector: for an operator needed at a few points only, such as on one boundary */
+PetscErrorCode FlucaFDApplyAtPoints(FlucaFD fd, PetscReal t, DM input_dm, Vec x, PetscInt n, const DMStagStencil rows[], PetscScalar y[])
+{
+  Vec                x_local;
+  const PetscScalar *x_arr;
+  PetscInt           r, d, idx[FLUCAFD_MAX_DIM];
+  PetscBool          use_face;
+
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
+  PetscValidHeaderSpecificType(input_dm, DM_CLASSID, 3, DMSTAG);
+  PetscValidHeaderSpecific(x, VEC_CLASSID, 4);
+  if (n) PetscAssertPointer(rows, 6);
+  if (n) PetscAssertPointer(y, 7);
+  PetscCheck(fd->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "FlucaFD not setup");
+  for (r = 0; r < n; ++r) {
+    PetscCheck(rows[r].loc == fd->output_loc && rows[r].c == fd->output_c, PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP, "Row %" PetscInt_FMT " is at %s component %" PetscInt_FMT ", but the operator outputs at %s component %" PetscInt_FMT, r,
+               DMStagStencilLocations[rows[r].loc], rows[r].c, DMStagStencilLocations[fd->output_loc], fd->output_c);
+    idx[0] = rows[r].i;
+    idx[1] = rows[r].j;
+    idx[2] = rows[r].k;
+    for (d = 0; d < fd->dim; ++d) {
+      PetscCall(FlucaFDUseFaceCoordinate_Internal(fd->output_loc, d, &use_face));
+      PetscCheck(idx[d] >= fd->xs[d] && idx[d] < fd->xs[d] + fd->xm[d] + (use_face && fd->is_last_rank[d] && !fd->periodic[d] ? 1 : 0), PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Row %" PetscInt_FMT " is not locally owned", r);
+    }
+  }
+  PetscCall(DMGetLocalVector(input_dm, &x_local));
+  PetscCall(DMGlobalToLocal(input_dm, x, INSERT_VALUES, x_local));
+  PetscCall(VecGetArrayRead(x_local, &x_arr));
+  for (r = 0; r < n; ++r) PetscCall(EvaluateRow_Private(fd, t, input_dm, x_arr, rows[r].i, rows[r].j, rows[r].k, PETSC_FALSE, &y[r]));
+  PetscCall(VecRestoreArrayRead(x_local, &x_arr));
+  PetscCall(DMRestoreLocalVector(input_dm, &x_local));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -213,7 +267,7 @@ static PetscErrorCode GetOperator_Private(FlucaFD fd, DM input_dm, DM output_dm,
         row.k   = k;
         row.c   = fd->output_c;
         row.loc = fd->output_loc;
-        PetscCall(GetStencil_Private(fd, 0., i, j, k, pattern, &npoints, points));
+        PetscCall(FlucaFDGetStencil_Internal(fd, 0., i, j, k, pattern, &npoints, points));
 
         /* Collect only grid stencil points (skip boundary and constant terms) */
         mat_ncols = 0;

@@ -46,6 +46,10 @@ typedef struct {
   void                        *fn_ctx;     /* user context for fn */
   FlucaFDBCValueFn            *fn_dot;     /* time derivative of fn (NULL = use finite difference) */
   void                        *fn_dot_ctx; /* user context for fn_dot */
+  FlucaFD                      op;         /* value as a linear operator on the input, referenced (NULL = use fn or value). On the
+                                              host's Mesh, with its output location the boundary location of the closure. Its own
+                                              boundary conditions close its stencil; the boundary points it leaves are evaluated with
+                                              the host's conditions, which must equal its own there */
 } FlucaFDBoundaryCondition;
 
 /* Stencil point types */
@@ -131,6 +135,7 @@ FLUCA_EXTERN PetscErrorCode FlucaFDGetStencilRaw(FlucaFD, PetscInt, PetscInt, Pe
 FLUCA_EXTERN PetscErrorCode FlucaFDGetStencil(FlucaFD, PetscReal, PetscInt, PetscInt, PetscInt, PetscInt *, FlucaFDStencilPoint[]);
 FLUCA_EXTERN PetscErrorCode FlucaFDApply(FlucaFD, PetscReal, DM, DM, Vec, Vec);
 FLUCA_EXTERN PetscErrorCode FlucaFDApplyDot(FlucaFD, PetscReal, DM, DM, Vec, Vec);
+FLUCA_EXTERN PetscErrorCode FlucaFDApplyAtPoints(FlucaFD, PetscReal, DM, Vec, PetscInt, const DMStagStencil[], PetscScalar[]);
 FLUCA_EXTERN PetscErrorCode FlucaFDGetOperator(FlucaFD, DM, DM, Mat);
 FLUCA_EXTERN PetscErrorCode FlucaFDGetOperatorPattern(FlucaFD, DM, DM, Mat);
 

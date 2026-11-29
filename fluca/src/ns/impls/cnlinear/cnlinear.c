@@ -1,3 +1,4 @@
+#include <fluca/private/flucafdimpl.h>
 #include <fluca/private/nsimpl.h>
 
 typedef struct {
@@ -10,6 +11,7 @@ typedef struct {
   FlucaFD   fd_conv[PHYS_MAX_DIM];                     /* (dt/2) sum_e d/dx_e(...) */
   FlucaFD   fd_visc[PHYS_MAX_DIM];                     /* (dt/(2 rho)) fd_laplacian[d] */
   FlucaFD   fd_grad[PHYS_MAX_DIM];                     /* (dt/rho) fd_grad_p[d] */
+  FlucaFD   fd_E;                                      /* linear extrapolation of the cell pressure to the outflow faces; NULL without */
   Mat       Jconst;                                    /* Jacobian blocks that depend only on dt and rho; NULL until built */
   PetscReal dt_const, rho_const;                       /* dt and rho Jconst was assembled with */
 } NS_CNLinear;
@@ -122,6 +124,68 @@ static PetscErrorCode AddBodyForce_Private(NS ns, PetscReal t, PetscReal scale, 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* M += scale a_b D on each outflow-face row, D = fd_outflow_div at that face and a_b the weight of p'_b in the G^st
+   row: the u^{n+1} part of the outflow p' condition, with scale (dt/rho) mu/2. The grid points of D only; its boundary
+   points go to the right-hand side. With scale 1 into a preallocator, it fills the pattern. */
+static PetscErrorCode AddOutflowValue_Private(NS ns, PetscScalar scale, Mat M)
+{
+  FlucaFDStencilPoint points[FLUCAFD_MAX_STENCIL_SIZE];
+  DMStagStencil       cols[FLUCAFD_MAX_STENCIL_SIZE];
+  PetscScalar         vals[FLUCAFD_MAX_STENCIL_SIZE];
+  PetscInt            np, nc, r, p;
+  DM                  dm;
+
+  PetscFunctionBegin;
+  if (ns->outflow_dir < 0) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  for (r = 0; r < ns->n_outflow; r++) {
+    const DMStagStencil *row = &ns->outflow_faces[r];
+
+    PetscCall(FlucaFDGetStencil(ns->fd_outflow_div, 0., row->i, row->j, row->k, &np, points));
+    nc = 0;
+    for (p = 0; p < np; p++) {
+      if (points[p].type != FLUCAFD_STENCIL_GRID) continue;
+      cols[nc].loc = points[p].loc;
+      cols[nc].i   = points[p].i;
+      cols[nc].j   = points[p].j;
+      cols[nc].k   = points[p].k;
+      cols[nc].c   = points[p].c;
+      vals[nc]     = scale * ns->outflow_ab[r] * points[p].v;
+      nc++;
+    }
+    if (nc) PetscCall(DMStagMatSetValuesStencil(dm, M, 1, row, nc, cols, vals, ADD_VALUES));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* f -= (dt/rho) a_b [(mu/2) (D u^n at t + D 0 at t + dt) - E q] on each outflow-face row: the known part of the outflow
+   p' condition, with D 0 the boundary part of D */
+static PetscErrorCode AddOutflowRHS_Private(NS ns, Vec q, Vec f)
+{
+  NS_CNLinear *cn = (NS_CNLinear *)ns->data;
+  PetscScalar  rho, mu, *du, *db, *eq, v;
+  PetscReal    t = ns->t, dt = ns->dt;
+  PetscInt     r;
+  DM           dm;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_DENSITY, &rho));
+  PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_VISCOSITY, &mu));
+  PetscCall(PetscMalloc3(ns->n_outflow, &du, ns->n_outflow, &db, ns->n_outflow, &eq));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_outflow_div, t, dm, ns->sol0, ns->n_outflow, ns->outflow_faces, du));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_outflow_div, t + dt, dm, ns->zero, ns->n_outflow, ns->outflow_faces, db));
+  PetscCall(FlucaFDApplyAtPoints(cn->fd_E, t, dm, q, ns->n_outflow, ns->outflow_faces, eq));
+  for (r = 0; r < ns->n_outflow; r++) {
+    v = -dt / rho * ns->outflow_ab[r] * (mu / 2. * (du[r] + db[r]) - eq[r]);
+    PetscCall(DMStagVecSetValuesStencil(dm, f, 1, &ns->outflow_faces[r], &v, ADD_VALUES));
+  }
+  PetscCall(VecAssemblyBegin(f));
+  PetscCall(VecAssemblyEnd(f));
+  PetscCall(PetscFree3(du, db, eq));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* Set the scales of the time-discrete operators from the current dt and density */
 static PetscErrorCode SetTimeScales_Private(NS ns)
 {
@@ -220,6 +284,15 @@ static PetscErrorCode NSSetUp_CNLinear(NS ns)
     PetscCall(FlucaFDSetUp(cn->fd_visc[d]));
     PetscCall(FlucaFDScaleCreateConstant(ns->fd_grad_p[d], 0., &cn->fd_grad[d]));
     PetscCall(FlucaFDSetUp(cn->fd_grad[d]));
+  }
+
+  /* The extrapolated cell pressure E q in the known part of the outflow p' value */
+  if (ns->outflow_dir >= 0) {
+    PetscInt c_p;
+
+    PetscCall(PhysGetField(ns->phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
+    PetscCall(FlucaFDDerivativeCreate(mesh, (FlucaFDDirection)ns->outflow_dir, 0, 2, DMSTAG_ELEMENT, c_p, face_loc[ns->outflow_dir], c_U, &cn->fd_E));
+    PetscCall(FlucaFDSetUp(cn->fd_E));
   }
 
   /* Linearized convection: d/dx_e(ubar_d^{n+1} U_e^n + ubar_d^n ubar_e^{n+1}) */
@@ -322,16 +395,18 @@ static PetscErrorCode NSJacobianPattern_CNLinear(NS ns, Mat M)
     PetscCall(FlucaFDGetOperatorPattern(ns->fd_negT[e], dm, dm, M));
   }
   PetscCall(AddScaledMatrix_Private(M, ns->negR, 1.));
+  PetscCall(AddOutflowValue_Private(ns, 1., M));
   PetscCall(FlucaFDGetOperatorPattern(ns->fd_D, dm, dm, M));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 /* The coupled system, with the operators refreshed by the step:
    momentum rows       [A  0  G  ]   A = I + (dt/2) conv + (dt/(2 rho)) (-mu lap), G = (dt/rho) grad
-   Rhie-Chow rows      [-T I  -R ]   boundary-face rows reduce to U = u_b . n
+   Rhie-Chow rows      [-T I  -R ]   velocity boundary-face rows reduce to U = u_b . n; outflow-face rows are full
    continuity rows     [0  D  0  ]
    Everything but the viscous and convective parts of A is copied from Jconst, which is rebuilt only
-   when dt or rho changes. J must have the pattern of NSJacobianPattern_CNLinear(). */
+   when dt or rho changes. On the outflow faces, the part of -R through the boundary value p'_b carries mu, so it is
+   not in Jconst either. J must have the pattern of NSJacobianPattern_CNLinear(). */
 static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
@@ -347,6 +422,13 @@ static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
     PetscCall(FlucaFDGetOperator(cn->fd_visc[d], dm, dm, J));
     PetscCall(FlucaFDGetOperator(cn->fd_conv[d], dm, dm, J));
   }
+  if (ns->outflow_dir >= 0) {
+    PetscScalar rho, mu;
+
+    PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_DENSITY, &rho));
+    PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_VISCOSITY, &mu));
+    PetscCall(AddOutflowValue_Private(ns, ns->dt / rho * mu / 2., J));
+  }
   PetscCall(MatAssemblyBegin(J, MAT_FINAL_ASSEMBLY));
   PetscCall(MatAssemblyEnd(J, MAT_FINAL_ASSEMBLY));
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -355,7 +437,10 @@ static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
 /* Right-hand side of the coupled system at t = t^n:
    momentum:   u^n + (dt/(2 rho)) mu (lap u^n + b^n) - (dt/rho) grad q - (boundary parts of A at t + dt)
                + (dt/rho) f(t + dt/2), with q = p0 at the first step and p^{n-1/2} afterwards
-   Rhie-Chow:  u_b . n at t + dt on the boundary faces, zero elsewhere
+   Rhie-Chow:  u_b . n at t + dt on the velocity boundary faces, zero elsewhere; on the outflow faces, the known part of
+               the outflow p' condition p'_b = (B/2) u^{n+1} + (B/2) u^n - E q, B = -mu sum_t d/dx_t and E the extrapolation
+               of the cell pressure to the face, so that p^{n+1/2} = B (u^n + u^{n+1}) / 2 there whatever the error in q:
+               - (dt/rho) a_b [(B/2) u^n at t + (boundary part of (B/2) u at t + dt) - E q], a_b the weight of p'_b
    continuity: zero */
 static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
 {
@@ -395,6 +480,7 @@ static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
     PetscCall(VecAXPY(f, -1., tmp));
   }
   PetscCall(DMRestoreGlobalVector(dm, &tmp));
+  if (ns->outflow_dir >= 0) PetscCall(AddOutflowRHS_Private(ns, q, f));
 
   PetscCall(NSGetField(ns, PHYS_FIELD_VELOCITY, &is_vel));
   PetscCall(VecGetSubVector(f, is_vel, &fv));
@@ -470,6 +556,7 @@ static PetscErrorCode NSDestroy_CNLinear(NS ns)
     PetscCall(VecDestroy(&cn->ubar[d]));
   }
   PetscCall(MatDestroy(&cn->Jconst));
+  PetscCall(FlucaFDDestroy(&cn->fd_E));
   PetscCall(DMDestroy(&cn->dm_face));
   PetscCall(VecDestroy(&cn->phalf));
   PetscCall(PetscFree(ns->data));

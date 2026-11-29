@@ -38,6 +38,7 @@ PetscErrorCode NSCreate(MPI_Comm comm, NS *ns)
   n->r                 = NULL;
   n->x                 = NULL;
   n->nullspace         = NULL;
+  n->outflow_dir       = -1;
   n->errorifstepfailed = PETSC_TRUE;
   n->reason            = NS_CONVERGED_ITERATING;
   n->setupcalled       = PETSC_FALSE;
@@ -106,7 +107,7 @@ static PetscErrorCode PicardComputeFunction_Private(SNES snes, Vec x, Vec f, voi
 
   PetscFunctionBegin;
   PetscCall(SNESPicardComputeFunction(snes, x, f, ctx));
-  PetscCall(MatNullSpaceRemove(ns->nullspace, f));
+  if (ns->nullspace) PetscCall(MatNullSpaceRemove(ns->nullspace, f));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -128,22 +129,21 @@ static PetscErrorCode CheckField_Private(NS ns, const char name[], PhysFieldLoca
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* The pressure null space from the boundary condition types. Only velocity boundaries and periodic
-   directions are supported; neither prescribes the pressure, so the pressure is determined up to a
-   constant and the null space is the constant pressure. */
-static PetscErrorCode CreateNullSpace_Private(NS ns)
+/* The direction normal to the outflow faces, or -1 if there is none. Only velocity and outflow boundaries are
+   supported, and all outflow faces must be normal to one direction: where two outflow faces meet, the value operator
+   of one would need an operator-valued condition itself. */
+static PetscErrorCode GetOutflowDirection_Private(NS ns, PetscInt *dir)
 {
   DMBoundaryType bt[3] = {DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE};
   PhysBC         bc;
-  IS             is_p;
-  Vec            nullvec, sub;
-  PetscInt       dim, d, s, np;
+  PetscInt       dim, d, s;
   DM             dm;
 
   PetscFunctionBegin;
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(DMGetDimension(dm, &dim));
   PetscCall(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+  *dir = -1;
   for (d = 0; d < dim; ++d) {
     if (bt[d] == DM_BOUNDARY_PERIODIC) continue;
     for (s = 0; s < 2; ++s) {
@@ -151,11 +151,31 @@ static PetscErrorCode CreateNullSpace_Private(NS ns)
       switch (bc.type) {
       case PHYS_BC_VELOCITY:
         break;
+      case PHYS_BC_OUTFLOW:
+        PetscCheck(*dir < 0 || *dir == d, PetscObjectComm((PetscObject)ns), PETSC_ERR_SUP, "NS requires all outflow faces to be normal to one direction; found directions %" PetscInt_FMT " and %" PetscInt_FMT, *dir, d);
+        *dir = d;
+        break;
       default:
         SETERRQ(PetscObjectComm((PetscObject)ns), PETSC_ERR_SUP, "NS does not support boundary condition type %s on face %" PetscInt_FMT, PhysBCTypes[bc.type], 2 * d + s);
       }
     }
   }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The pressure null space from the boundary condition types. Velocity boundaries and periodic directions do not
+   prescribe the pressure, so without an outflow face the pressure is determined up to a constant and the null space
+   is the constant pressure. An outflow face prescribes it, and there is no null space. */
+static PetscErrorCode CreateNullSpace_Private(NS ns)
+{
+  IS       is_p;
+  Vec      nullvec, sub;
+  PetscInt np;
+  DM       dm;
+
+  PetscFunctionBegin;
+  if (ns->outflow_dir >= 0) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(PhysGetFieldIS(ns->phys, PHYS_FIELD_PRESSURE, &is_p));
   PetscCall(DMCreateGlobalVector(dm, &nullvec));
   PetscCall(VecZeroEntries(nullvec));
@@ -206,6 +226,7 @@ PetscErrorCode NSSetUp(NS ns)
   PetscCall(DMStagGetStencilWidth(dm, &sw));
   PetscCheck(sw >= 2, PetscObjectComm((PetscObject)ns), PETSC_ERR_ARG_OUTOFRANGE, "NS requires a base DM stencil width of at least 2, got %" PetscInt_FMT, sw);
 
+  PetscCall(GetOutflowDirection_Private(ns, &ns->outflow_dir));
   PetscCall(CreateNullSpace_Private(ns));
   PetscCall(NSSetUpSpatialOperators_Internal(ns));
 

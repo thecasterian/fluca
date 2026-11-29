@@ -8,7 +8,7 @@ PetscLogEvent PHYS_SetUp   = 0;
 PetscFunctionList PhysList              = NULL;
 PetscBool         PhysRegisterAllCalled = PETSC_FALSE;
 
-const char *PhysBCTypes[] = {"NONE", "VELOCITY", "PhysBCType", "PHYS_BC_", NULL};
+const char *PhysBCTypes[] = {"NONE", "VELOCITY", "OUTFLOW", "PhysBCType", "PHYS_BC_", NULL};
 
 PetscErrorCode PhysCreate(MPI_Comm comm, Phys *phys)
 {

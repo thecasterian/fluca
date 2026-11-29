@@ -34,6 +34,7 @@ PetscErrorCode FlucaFDCreate(MPI_Comm comm, FlucaFD *fd)
       f->bcs[comp][d].fn_ctx     = NULL;
       f->bcs[comp][d].fn_dot     = NULL;
       f->bcs[comp][d].fn_dot_ctx = NULL;
+      f->bcs[comp][d].op         = NULL;
     }
   }
   f->dim = PETSC_DETERMINE;
@@ -95,6 +96,8 @@ PetscErrorCode FlucaFDGetType(FlucaFD fd, FlucaFDType *type)
 
 PetscErrorCode FlucaFDDestroy(FlucaFD *fd)
 {
+  PetscInt comp, d;
+
   PetscFunctionBegin;
   if (!*fd) PetscFunctionReturn(PETSC_SUCCESS);
   PetscValidHeaderSpecific((*fd), FLUCAFD_CLASSID, 1);
@@ -111,6 +114,10 @@ PetscErrorCode FlucaFDDestroy(FlucaFD *fd)
 
   /* Destroy term list */
   PetscCall(FlucaFDTermLinkDestroy_Internal(&(*fd)->termlink));
+
+  /* Release boundary value operators */
+  for (comp = 0; comp < FLUCAFD_MAX_COMPONENT; ++comp)
+    for (d = 0; d < 2 * FLUCAFD_MAX_DIM; ++d) PetscCall(FlucaFDDestroy(&(*fd)->bcs[comp][d].op));
 
   /* Call type-specific destroy */
   PetscTryTypeMethod((*fd), destroy);
@@ -212,6 +219,7 @@ PetscErrorCode FlucaFDSetUp(FlucaFD fd)
       fd->bcs[comp][d].fn_ctx     = NULL;
       fd->bcs[comp][d].fn_dot     = NULL;
       fd->bcs[comp][d].fn_dot_ctx = NULL;
+      PetscCall(FlucaFDDestroy(&fd->bcs[comp][d].op));
     }
   }
 

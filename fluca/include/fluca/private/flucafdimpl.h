@@ -6,7 +6,7 @@
 
 #define FLUCAFD_MAX_DIM          3
 #define FLUCAFD_MAX_COMPONENT    8
-#define FLUCAFD_MAX_STENCIL_SIZE 32
+#define FLUCAFD_MAX_STENCIL_SIZE 64
 #define FLUCAFD_ZERO_PIVOT_TOL   1e-14
 #define FLUCAFD_COEFF_ATOL       1e-10
 #define FLUCAFD_COEFF_RTOL       1e-8
@@ -176,6 +176,7 @@ FLUCA_INTERN PetscErrorCode FlucaFDRemoveZeroStencilPoints_Internal(PetscBool, P
 FLUCA_INTERN PetscErrorCode FlucaFDResolveScaleRefs_Internal(PetscInt, FlucaFDStencilPoint[]);
 FLUCA_INTERN PetscErrorCode FlucaFDResolveTVDRefs_Internal(PetscReal, PetscInt, FlucaFDStencilPoint[]);
 
+FLUCA_INTERN PetscErrorCode FlucaFDGetStencil_Internal(FlucaFD, PetscReal, PetscInt, PetscInt, PetscInt, PetscBool, PetscInt *, FlucaFDStencilPoint[]);
 FLUCA_INTERN PetscErrorCode FlucaFDEvaluateBCValue_Internal(FlucaFD, const FlucaFDBoundaryCondition[][2 * FLUCAFD_MAX_DIM], PetscReal, PetscInt, PetscInt, PetscInt, PetscInt, PetscInt, PetscScalar *);
 FLUCA_INTERN PetscErrorCode FlucaFDEvaluateBCValueDot_Internal(FlucaFD, const FlucaFDBoundaryCondition[][2 * FLUCAFD_MAX_DIM], PetscReal, PetscInt, PetscInt, PetscInt, PetscInt, PetscInt, PetscScalar *);
 FLUCA_INTERN PetscErrorCode FlucaFDEvaluateIBValue_Internal(FlucaFD, PetscReal, const FlucaFDStencilPoint *, PetscBool, PetscScalar *);

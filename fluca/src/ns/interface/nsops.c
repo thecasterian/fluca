@@ -1,3 +1,4 @@
+#include <fluca/private/flucafdimpl.h>
 #include <fluca/private/nsimpl.h>
 
 static PetscErrorCode BCAdapterFn_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
@@ -18,20 +19,25 @@ static PetscErrorCode BCAdapterFnDot_Private(PetscInt dim, PetscReal t, const Pe
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Velocity Dirichlet BCs of velocity component d, from the Phys, on fd */
-PetscErrorCode NSSetVelocityBCs_Internal(NS ns, FlucaFD fd, PetscInt d)
+/* BCs of velocity component d from the Phys: Dirichlet on velocity faces; on outflow faces Neumann, with the value
+   operator fd_outflow_div for the normal component and zero for the tangential ones */
+static PetscErrorCode GetVelocityBCs_Private(NS ns, PetscInt d, FlucaFDBoundaryCondition bcs[])
 {
-  FlucaFDBoundaryCondition bcs[PHYS_MAX_FACES] = {{0}};
-  PhysBC                   bc;
-  PetscInt                 dim, c_vel, f;
-  DM                       dm;
+  PhysBC   bc;
+  PetscInt dim, f;
+  DM       dm;
 
   PetscFunctionBegin;
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(DMGetDimension(dm, &dim));
-  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_VELOCITY, NULL, &c_vel, NULL));
   for (f = 0; f < 2 * dim; f++) {
     PetscCall(PhysGetBoundaryCondition(ns->phys, f, &bc));
+    if (bc.type == PHYS_BC_OUTFLOW) {
+      bcs[f].type  = FLUCAFD_BC_NEUMANN;
+      bcs[f].value = 0.;
+      bcs[f].op    = d == f / 2 ? ns->fd_outflow_div : NULL;
+      continue;
+    }
     if (bc.type != PHYS_BC_VELOCITY) continue;
     bcs[f].type = FLUCAFD_BC_DIRICHLET;
     if (!bc.fn) {
@@ -48,7 +54,32 @@ PetscErrorCode NSSetVelocityBCs_Internal(NS ns, FlucaFD fd, PetscInt d)
     bcs[f].fn_dot                   = bc.fn_dot ? BCAdapterFnDot_Private : NULL;
     bcs[f].fn_dot_ctx               = &ns->bcadapters[d][f];
   }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Velocity BCs of velocity component d, from the Phys, on fd. For the outflow-normal component, the BCs of the
+   tangential components are set too: the outflow value operator reads them, and its boundary points are evaluated with
+   fd's conditions */
+PetscErrorCode NSSetVelocityBCs_Internal(NS ns, FlucaFD fd, PetscInt d)
+{
+  FlucaFDBoundaryCondition bcs[PHYS_MAX_FACES] = {{0}};
+  PetscInt                 dim, c_vel, t;
+  DM                       dm;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_VELOCITY, NULL, &c_vel, NULL));
+  PetscCall(GetVelocityBCs_Private(ns, d, bcs));
   PetscCall(FlucaFDSetBoundaryConditions(fd, c_vel + d, bcs));
+  if (d != ns->outflow_dir) PetscFunctionReturn(PETSC_SUCCESS);
+  for (t = 0; t < dim; t++) {
+    FlucaFDBoundaryCondition tbcs[PHYS_MAX_FACES] = {{0}};
+
+    if (t == d) continue;
+    PetscCall(GetVelocityBCs_Private(ns, t, tbcs));
+    PetscCall(FlucaFDSetBoundaryConditions(fd, c_vel + t, tbcs));
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -106,9 +137,115 @@ static PetscErrorCode FillFDListPattern_Private(NS ns, Mat M, void *ctx)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* The outflow value operator at the faces normal to e = outflow_dir: fd_outflow_div = -sum_t d(u_t)/dx_t, the
+   interpolation of u_t to the face closing with u_t's homogeneous Neumann condition */
+static PetscErrorCode CreateOutflowOperators_Private(NS ns)
+{
+  PetscInt dim, c_vel, c_U, e = ns->outflow_dir, t, n = 0;
+  FlucaFD  terms[PHYS_MAX_DIM];
+  FlucaFD  sum;
+  DM       dm;
+  Mesh     mesh;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_VELOCITY, NULL, &c_vel, NULL));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_FACE_VELOCITY, NULL, &c_U, NULL));
+  for (t = 0; t < dim; t++) {
+    FlucaFD inner, outer;
+
+    if (t == e) continue;
+    PetscCall(FlucaFDDerivativeCreate(mesh, (FlucaFDDirection)e, 0, 2, DMSTAG_ELEMENT, c_vel + t, face_loc[e], c_U, &inner));
+    PetscCall(FlucaFDSetUp(inner));
+    PetscCall(FlucaFDDerivativeCreate(mesh, (FlucaFDDirection)t, 1, 2, face_loc[e], c_U, face_loc[e], c_U, &outer));
+    PetscCall(FlucaFDSetUp(outer));
+    PetscCall(FlucaFDCompositionCreate(inner, outer, &terms[n]));
+    PetscCall(FlucaFDSetUp(terms[n]));
+    ++n;
+    PetscCall(FlucaFDDestroy(&outer));
+    PetscCall(FlucaFDDestroy(&inner));
+  }
+  PetscCall(FlucaFDSumCreate(n, terms, &sum));
+  PetscCall(FlucaFDSetUp(sum));
+  PetscCall(FlucaFDScaleCreateConstant(sum, -1., &ns->fd_outflow_div));
+  for (t = 0; t < dim; t++)
+    if (t != e) PetscCall(NSSetVelocityBCs_Internal(ns, ns->fd_outflow_div, t));
+  PetscCall(FlucaFDSetUp(ns->fd_outflow_div));
+  PetscCall(FlucaFDDestroy(&sum));
+  for (t = 0; t < n; t++) PetscCall(FlucaFDDestroy(&terms[t]));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The locally owned outflow faces and, for each, the weight a_b of the boundary value in the Dirichlet closure of the
+   face-normal pressure derivative Gst there, read from its stencil */
+static PetscErrorCode RecordOutflowFaces_Private(NS ns, FlucaFD Gst)
+{
+  DMStagStencil       row;
+  FlucaFDStencilPoint points[FLUCAFD_MAX_STENCIL_SIZE];
+  PhysBC              bc;
+  PetscBool           first[3], last[3];
+  PetscInt            dim, c_U, e = ns->outflow_dir, N[3], xs[3], xm[3], lo[3], hi[3], s, n, np, p, i, k, idx[3];
+  DM                  dm;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_FACE_VELOCITY, NULL, &c_U, NULL));
+  PetscCall(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+  PetscCall(DMStagGetCorners(dm, &xs[0], &xs[1], &xs[2], &xm[0], &xm[1], &xm[2], NULL, NULL, NULL));
+  PetscCall(DMStagGetIsFirstRank(dm, &first[0], &first[1], &first[2]));
+  PetscCall(DMStagGetIsLastRank(dm, &last[0], &last[1], &last[2]));
+  for (i = dim; i < 3; i++) {
+    xs[i] = 0;
+    xm[i] = 1;
+  }
+  /* Two passes: count, then fill */
+  for (p = 0; p < 2; p++) {
+    n = 0;
+    for (s = 0; s < 2; s++) {
+      PetscCall(PhysGetBoundaryCondition(ns->phys, 2 * e + s, &bc));
+      if (bc.type != PHYS_BC_OUTFLOW || !(s == 0 ? first[e] : last[e])) continue;
+      for (i = 0; i < 3; i++) {
+        lo[i] = xs[i];
+        hi[i] = xs[i] + xm[i];
+      }
+      lo[e] = s == 0 ? 0 : N[e];
+      hi[e] = lo[e] + 1;
+      for (idx[2] = lo[2]; idx[2] < hi[2]; idx[2]++) {
+        for (idx[1] = lo[1]; idx[1] < hi[1]; idx[1]++) {
+          for (idx[0] = lo[0]; idx[0] < hi[0]; idx[0]++) {
+            if (p == 1) {
+              row.loc = face_loc[e];
+              row.c   = c_U;
+              row.i   = idx[0];
+              row.j   = idx[1];
+              row.k   = idx[2];
+              PetscCall(FlucaFDGetStencil(Gst, 0., row.i, row.j, row.k, &np, points));
+              ns->outflow_faces[n] = row;
+              ns->outflow_ab[n]    = 0.;
+              for (k = 0; k < np; k++)
+                if (points[k].type == FLUCAFD_STENCIL_BOUNDARY && points[k].boundary_face == 2 * e + s) ns->outflow_ab[n] += points[k].v;
+            }
+            n++;
+          }
+        }
+      }
+    }
+    if (p == 0) PetscCall(PetscMalloc2(n, &ns->outflow_faces, n, &ns->outflow_ab));
+  }
+  ns->n_outflow = n;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* -R = (-T) G_c + G^st as an explicit matrix. G^st is the face-normal pressure derivative with a
    homogeneous Neumann BC on every velocity face, so its boundary-face rows are empty; the two-point
-   -T has empty boundary-face rows too (its whole weight is on the boundary datum). */
+   -T has empty boundary-face rows too (its whole weight is on the boundary datum).
+   On outflow faces G^st has the Dirichlet condition p'_b = 0: the closure is affine in p'_b, so the part a_b p'_b,
+   which carries mu, is added by the type outside negR, which stays free of mu. -T is fd_negT, the interpolation of the
+   velocity with its closures, since Rhie-Chow interpolates u + (dt/rho) G_c p'; on outflow faces its value operator
+   reads the tangential components of G_c p'. */
 static PetscErrorCode CreateNegR_Private(NS ns)
 {
   FlucaFDBoundaryCondition pbcs[PHYS_MAX_FACES] = {{0}};
@@ -128,6 +265,11 @@ static PetscErrorCode CreateNegR_Private(NS ns)
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_FACE_VELOCITY, NULL, &c_U, NULL));
   for (f = 0; f < 2 * dim; f++) {
     PetscCall(PhysGetBoundaryCondition(ns->phys, f, &bc));
+    if (bc.type == PHYS_BC_OUTFLOW) {
+      pbcs[f].type  = FLUCAFD_BC_DIRICHLET;
+      pbcs[f].value = 0.;
+      continue;
+    }
     if (bc.type != PHYS_BC_VELOCITY) continue;
     pbcs[f].type  = FLUCAFD_BC_NEUMANN;
     pbcs[f].value = 0.;
@@ -137,6 +279,7 @@ static PetscErrorCode CreateNegR_Private(NS ns)
     PetscCall(FlucaFDSetBoundaryConditions(Gst[e], c_p, pbcs));
     PetscCall(FlucaFDSetUp(Gst[e]));
   }
+  if (ns->outflow_dir >= 0) PetscCall(RecordOutflowFaces_Private(ns, Gst[ns->outflow_dir]));
   lnegT.n   = dim;
   lnegT.fds = ns->fd_negT;
   lG.n      = dim;
@@ -147,7 +290,7 @@ static PetscErrorCode CreateNegR_Private(NS ns)
   PetscCall(NSCreateMatrix_Internal(ns, FillFDListPattern_Private, &lG, &Gmat));
   PetscCall(NSCreateMatrix_Internal(ns, FillFDListPattern_Private, &lGst, &Gstmat));
   for (e = 0; e < dim; e++) {
-    PetscCall(FlucaFDGetOperator(ns->fd_negT[e], dm, dm, negTmat));
+    PetscCall(FlucaFDGetOperator(lnegT.fds[e], dm, dm, negTmat));
     PetscCall(FlucaFDGetOperator(ns->fd_grad_p[e], dm, dm, Gmat));
     PetscCall(FlucaFDGetOperator(Gst[e], dm, dm, Gstmat));
   }
@@ -185,6 +328,7 @@ PetscErrorCode NSSetUpSpatialOperators_Internal(NS ns)
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_FACE_VELOCITY, NULL, &c_U, NULL));
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
   PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_VISCOSITY, &mu));
+  if (ns->outflow_dir >= 0) PetscCall(CreateOutflowOperators_Private(ns));
 
   /* fd_laplacian[d] = sum_e d/dx_e(-mu d(u_d)/dx_e); fd_negmu[d][e] is kept so the step can refresh mu */
   for (d = 0; d < dim; d++) {
@@ -254,6 +398,9 @@ PetscErrorCode NSDestroySpatialOperators_Internal(NS ns)
     PetscCall(FlucaFDDestroy(&ns->fd_negT[d]));
   }
   PetscCall(FlucaFDDestroy(&ns->fd_D));
+  PetscCall(FlucaFDDestroy(&ns->fd_outflow_div));
+  PetscCall(PetscFree2(ns->outflow_faces, ns->outflow_ab));
+  ns->n_outflow = 0;
   PetscCall(MatDestroy(&ns->negR));
   PetscCall(VecDestroy(&ns->zero));
   PetscFunctionReturn(PETSC_SUCCESS);
