@@ -242,18 +242,16 @@ static PetscErrorCode RecordOutflowFaces_Private(NS ns, FlucaFD Gst)
    homogeneous Neumann BC on every velocity face, so its boundary-face rows are empty; the two-point
    -T has empty boundary-face rows too (its whole weight is on the boundary datum).
    On outflow faces G^st has the Dirichlet condition p'_b = 0: the closure is affine in p'_b, so the part a_b p'_b,
-   which carries mu, is added by the type outside negR, which stays free of mu. There the -T of negR differs from
-   fd_negT: it interpolates the pressure gradient G_c p', not a velocity, so it closes by extrapolation instead of the
-   velocity's outflow condition. */
+   which carries mu, is added by the type outside negR, which stays free of mu. -T is fd_negT, the interpolation of the
+   velocity with its closures, since Rhie-Chow interpolates u + (dt/rho) G_c p'; on outflow faces its value operator
+   reads the tangential components of G_c p'. */
 static PetscErrorCode CreateNegR_Private(NS ns)
 {
   FlucaFDBoundaryCondition pbcs[PHYS_MAX_FACES] = {{0}};
   PhysBC                   bc;
-  PetscInt                 dim, c_vel, c_p, c_U, e, f;
-  PetscBool                outflow = (PetscBool)(ns->outflow_dir >= 0);
+  PetscInt                 dim, c_p, c_U, e, f;
   Mat                      negTmat, Gmat, Gstmat;
   FlucaFD                  Gst[PHYS_MAX_DIM];
-  FlucaFD                  negTR[PHYS_MAX_DIM]; /* -T of negR with an outflow face: fd_negT, extrapolating at the outflow faces */
   NS_FDList                lnegT, lG, lGst;
   DM                       dm;
   Mesh                     mesh;
@@ -262,7 +260,6 @@ static PetscErrorCode CreateNegR_Private(NS ns)
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(PhysGetMesh(ns->phys, &mesh));
   PetscCall(DMGetDimension(dm, &dim));
-  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_VELOCITY, NULL, &c_vel, NULL));
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_FACE_VELOCITY, NULL, &c_U, NULL));
   for (f = 0; f < 2 * dim; f++) {
@@ -281,27 +278,9 @@ static PetscErrorCode CreateNegR_Private(NS ns)
     PetscCall(FlucaFDSetBoundaryConditions(Gst[e], c_p, pbcs));
     PetscCall(FlucaFDSetUp(Gst[e]));
   }
-  if (outflow) {
-    PetscCall(RecordOutflowFaces_Private(ns, Gst[ns->outflow_dir]));
-    for (e = 0; e < dim; e++) {
-      FlucaFDBoundaryCondition vbcs[PHYS_MAX_FACES] = {{0}};
-      FlucaFD                  T;
-
-      PetscCall(FlucaFDDerivativeCreate(mesh, (FlucaFDDirection)e, 0, 2, DMSTAG_ELEMENT, c_vel + e, face_loc[e], c_U, &T));
-      PetscCall(FlucaFDSetUp(T));
-      PetscCall(FlucaFDScaleCreateConstant(T, -1., &negTR[e]));
-      PetscCall(FlucaFDGetBoundaryConditions(ns->fd_negT[e], c_vel + e, vbcs));
-      for (f = 0; f < 2 * dim; f++) {
-        PetscCall(PhysGetBoundaryCondition(ns->phys, f, &bc));
-        if (bc.type == PHYS_BC_OUTFLOW) PetscCall(PetscMemzero(&vbcs[f], sizeof(vbcs[f])));
-      }
-      PetscCall(FlucaFDSetBoundaryConditions(negTR[e], c_vel + e, vbcs));
-      PetscCall(FlucaFDSetUp(negTR[e]));
-      PetscCall(FlucaFDDestroy(&T));
-    }
-  }
+  if (ns->outflow_dir >= 0) PetscCall(RecordOutflowFaces_Private(ns, Gst[ns->outflow_dir]));
   lnegT.n   = dim;
-  lnegT.fds = outflow ? negTR : ns->fd_negT;
+  lnegT.fds = ns->fd_negT;
   lG.n      = dim;
   lG.fds    = ns->fd_grad_p;
   lGst.n    = dim;
@@ -327,10 +306,7 @@ static PetscErrorCode CreateNegR_Private(NS ns)
   PetscCall(MatDestroy(&Gstmat));
   PetscCall(MatDestroy(&Gmat));
   PetscCall(MatDestroy(&negTmat));
-  for (e = 0; e < dim; e++) {
-    if (outflow) PetscCall(FlucaFDDestroy(&negTR[e]));
-    PetscCall(FlucaFDDestroy(&Gst[e]));
-  }
+  for (e = 0; e < dim; e++) PetscCall(FlucaFDDestroy(&Gst[e]));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

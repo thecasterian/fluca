@@ -4,7 +4,7 @@ u_x interior: 15
 U_x boundary face: 1
 U_x interior face: 7
 p interior: 6
-total: 14868
-U_x outflow face: 9
+total: 15036
+U_x outflow face: 13
 u_x outflow cell: 16
 formjacobian: ok
