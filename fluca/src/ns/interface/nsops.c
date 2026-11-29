@@ -143,7 +143,8 @@ static PetscErrorCode CreateOutflowOperators_Private(NS ns)
 {
   PetscInt    dim, c_vel, c_U, e = ns->outflow_dir, t, n = 0;
   PetscScalar mu;
-  FlucaFD     terms[PHYS_MAX_DIM], sum;
+  FlucaFD     terms[PHYS_MAX_DIM];
+  FlucaFD     sum;
   DM          dm;
   Mesh        mesh;
 
