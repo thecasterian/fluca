@@ -1,3 +1,4 @@
+#include <fluca/private/flucafdimpl.h>
 #include <fluca/private/nsimpl.h>
 
 static PetscErrorCode BCAdapterFn_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
@@ -182,7 +183,7 @@ static PetscErrorCode CreateOutflowOperators_Private(NS ns)
 static PetscErrorCode RecordOutflowFaces_Private(NS ns, FlucaFD Gst)
 {
   DMStagStencil       row;
-  FlucaFDStencilPoint points[64]; /* FLUCAFD_MAX_STENCIL_SIZE */
+  FlucaFDStencilPoint points[FLUCAFD_MAX_STENCIL_SIZE];
   PhysBC              bc;
   PetscBool           first[3], last[3];
   PetscInt            dim, c_U, e = ns->outflow_dir, N[3], xs[3], xm[3], lo[3], hi[3], s, n, np, p, i, k, idx[3];

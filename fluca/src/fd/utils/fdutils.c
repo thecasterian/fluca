@@ -451,10 +451,14 @@ static PetscErrorCode AppendBoundaryValueOperator_Private(FlucaFD fd, const Fluc
   FlucaFDStencilPoint op_points[FLUCAFD_MAX_STENCIL_SIZE];
   FlucaFDStencilPoint new_point;
   PetscInt            op_npoints, p;
+  PetscInt            c, f;
   const FlucaFDBoundaryCondition(*op_bcs)[2 * FLUCAFD_MAX_DIM];
 
   PetscFunctionBegin;
   PetscCheck(op->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Boundary value operator is not set up");
+  /* Checked here too, not only when op is attached: op may have been given value operators after that */
+  for (c = 0; c < FLUCAFD_MAX_COMPONENT; ++c)
+    for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f) PetscCheck(!op->bcs[c][f].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator may not have boundary value operators itself");
   PetscCheck(op->output_loc == bnd_point->loc, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "Boundary value operator outputs at %s, but the boundary point is at %s", DMStagStencilLocations[op->output_loc], DMStagStencilLocations[bnd_point->loc]);
   PetscCall(FlucaFDGetStencil_Internal(op, 0., bnd_point->i, bnd_point->j, bnd_point->k, pattern, &op_npoints, op_points));
   PetscCall(FlucaFDGetBoundaryConditions_Internal(op, bnd_point->i, bnd_point->j, bnd_point->k, &op_bcs));

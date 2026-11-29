@@ -6,12 +6,13 @@
 
 static const char help[] = "Test boundary values given as a FlucaFD operator on the input\n"
                            "Options:\n"
-                           "  -test_case <interior|corner|low|nonuniform|pattern|reject> : interpolate u to the x-faces with the Neumann value du/dx = -dv/dy\n"
+                           "  -test_case <interior|corner|low|nonuniform|pattern|reject|at_points> : interpolate u to the x-faces with the Neumann value du/dx = -dv/dy\n"
                            "                                                        at the outlet, with the outlet on the right or on the left,\n"
                            "                                                        a nonzero wall value of v, a stretched x grid, or compare the\n"
                            "                                                        pattern of the operator with its values, or check that a\n"
                            "                                                        value operator on the host itself, on another Mesh, or\n"
-                           "                                                        under a TVD operator is rejected\n";
+                           "                                                        under a TVD operator is rejected, or evaluate the interior\n"
+                           "                                                        case at the outlet faces only\n";
 
 /* u = -(1 - 2y) x and v = vw + y (1 - y): div u = 0 */
 static PetscErrorCode UExact_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
@@ -150,6 +151,26 @@ static PetscErrorCode PrintFaceValues_Private(DM dm, PetscInt i, Vec y)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* The same values as PrintFaceValues_Private, evaluated at those faces only */
+static PetscErrorCode PrintFaceValuesAtPoints_Private(DM dm, FlucaFD fd, PetscInt i, Vec x)
+{
+  DMStagStencil rows[4];
+  PetscScalar   y[4];
+  PetscInt      j;
+
+  PetscFunctionBeginUser;
+  for (j = 0; j < 4; ++j) {
+    rows[j].loc = DMSTAG_LEFT;
+    rows[j].i   = i;
+    rows[j].j   = j;
+    rows[j].k   = 0;
+    rows[j].c   = 0;
+  }
+  PetscCall(FlucaFDApplyAtPoints(fd, 0., dm, x, 4, rows, y));
+  for (j = 0; j < 4; ++j) PetscCall(PetscPrintf(PETSC_COMM_WORLD, "u at x-face (%" PetscInt_FMT ", %" PetscInt_FMT "): %.6f\n", i, j, (double)PetscRealPart(y[j])));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* A value operator must not be its own host, must live on the host's Mesh, and is not supported under a TVD operator */
 static PetscErrorCode TestReject_Private(DM dm, Mesh mesh, const FlucaFDBoundaryCondition ubcs[])
 {
@@ -258,9 +279,13 @@ int main(int argc, char **argv)
     PetscCall(DMCreateGlobalVector(dm, &x));
     PetscCall(VecDuplicate(x, &y));
     PetscCall(SetField_Private(dm, vw, x));
-    PetscCall(VecZeroEntries(y));
-    PetscCall(FlucaFDApply(host, 0., dm, dm, x, y));
-    PetscCall(PrintFaceValues_Private(dm, ib, y));
+    if (!strcmp(test_case, "at_points")) {
+      PetscCall(PrintFaceValuesAtPoints_Private(dm, host, ib, x));
+    } else {
+      PetscCall(VecZeroEntries(y));
+      PetscCall(FlucaFDApply(host, 0., dm, dm, x, y));
+      PetscCall(PrintFaceValues_Private(dm, ib, y));
+    }
     PetscCall(VecDestroy(&y));
     PetscCall(VecDestroy(&x));
   }
@@ -306,5 +331,10 @@ int main(int argc, char **argv)
     suffix: pattern
     nsize: 1
     args: -test_case pattern
+
+  test:
+    suffix: at_points
+    nsize: 1
+    args: -test_case at_points
 
 TEST*/

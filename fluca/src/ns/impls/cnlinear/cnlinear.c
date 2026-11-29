@@ -1,3 +1,4 @@
+#include <fluca/private/flucafdimpl.h>
 #include <fluca/private/nsimpl.h>
 
 typedef struct {
@@ -128,9 +129,9 @@ static PetscErrorCode AddBodyForce_Private(NS ns, PetscReal t, PetscReal scale, 
    points go to the right-hand side. With scale 1 into a preallocator, it fills the pattern. */
 static PetscErrorCode AddOutflowValue_Private(NS ns, PetscScalar scale, Mat M)
 {
-  FlucaFDStencilPoint points[64]; /* FLUCAFD_MAX_STENCIL_SIZE */
-  DMStagStencil       cols[64];
-  PetscScalar         vals[64];
+  FlucaFDStencilPoint points[FLUCAFD_MAX_STENCIL_SIZE];
+  DMStagStencil       cols[FLUCAFD_MAX_STENCIL_SIZE];
+  PetscScalar         vals[FLUCAFD_MAX_STENCIL_SIZE];
   PetscInt            np, nc, r, p;
   DM                  dm;
 
@@ -164,28 +165,17 @@ static PetscErrorCode AddOutflowRHS_Private(NS ns, Vec q, Vec f)
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
   PetscScalar  rho, mu, *du, *db, *eq, v;
   PetscReal    t = ns->t, dt = ns->dt;
-  Vec          w[3], wl;
-  PetscInt     k, r;
+  PetscInt     r;
   DM           dm;
 
   PetscFunctionBegin;
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_DENSITY, &rho));
   PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_VISCOSITY, &mu));
-  for (k = 0; k < 3; k++) {
-    PetscCall(DMGetGlobalVector(dm, &w[k]));
-    PetscCall(VecZeroEntries(w[k]));
-  }
-  PetscCall(FlucaFDApply(ns->fd_outflow_div, t, dm, dm, ns->sol0, w[0]));
-  PetscCall(FlucaFDApply(ns->fd_outflow_div, t + dt, dm, dm, ns->zero, w[1]));
-  PetscCall(FlucaFDApply(cn->fd_E, t, dm, dm, q, w[2]));
   PetscCall(PetscMalloc3(ns->n_outflow, &du, ns->n_outflow, &db, ns->n_outflow, &eq));
-  PetscCall(DMGetLocalVector(dm, &wl));
-  for (k = 0; k < 3; k++) {
-    PetscCall(DMGlobalToLocal(dm, w[k], INSERT_VALUES, wl));
-    PetscCall(DMStagVecGetValuesStencil(dm, wl, ns->n_outflow, ns->outflow_faces, k == 0 ? du : (k == 1 ? db : eq)));
-  }
-  PetscCall(DMRestoreLocalVector(dm, &wl));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_outflow_div, t, dm, ns->sol0, ns->n_outflow, ns->outflow_faces, du));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_outflow_div, t + dt, dm, ns->zero, ns->n_outflow, ns->outflow_faces, db));
+  PetscCall(FlucaFDApplyAtPoints(cn->fd_E, t, dm, q, ns->n_outflow, ns->outflow_faces, eq));
   for (r = 0; r < ns->n_outflow; r++) {
     v = -dt / rho * ns->outflow_ab[r] * (mu / 2. * (du[r] + db[r]) - eq[r]);
     PetscCall(DMStagVecSetValuesStencil(dm, f, 1, &ns->outflow_faces[r], &v, ADD_VALUES));
@@ -193,7 +183,6 @@ static PetscErrorCode AddOutflowRHS_Private(NS ns, Vec q, Vec f)
   PetscCall(VecAssemblyBegin(f));
   PetscCall(VecAssemblyEnd(f));
   PetscCall(PetscFree3(du, db, eq));
-  for (k = 0; k < 3; k++) PetscCall(DMRestoreGlobalVector(dm, &w[k]));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
