@@ -93,6 +93,38 @@ The continuity equation (1) is enforced at the new time step $n+1$:
 \frac{\partial u_i^{n+1}}{\partial x_i} = 0 \tag{8}
 ```
 
+### Outflow Boundary Condition
+
+An outflow face imposes the do-nothing condition
+
+```math
+\mu \frac{\partial \mathbf{u}}{\partial n} - p \mathbf{n} = 0 .
+```
+
+It is the natural boundary condition of the momentum equation with the viscous term in the form $\mu \nabla^2 \mathbf{u}$ that Fluca discretizes: integrating the viscous and pressure-gradient terms by parts leaves the boundary flux $\mu \, \partial \mathbf{u} / \partial n$ from the first and $-p \mathbf{n}$ from the second, so setting their sum to zero adds nothing to the weak form. Poiseuille flow satisfies it exactly, and with no-slip walls at both ends of the outlet the integral of $p$ over the outlet is zero.
+
+Let the face have its normal along direction $e$, and let $t$ range over the other directions. Using continuity at the face, the condition splits into
+
+```math
+\frac{\partial u_t}{\partial x_e} = 0, \qquad
+\frac{\partial u_e}{\partial x_e} = -\sum_t \frac{\partial u_t}{\partial x_t}, \qquad
+p = -\mu \sum_t \frac{\partial u_t}{\partial x_t} .
+```
+
+The sign of $\partial u_e / \partial x_e$ does not depend on the side of the domain, because flipping $\mathbf{n}$ flips both $u_n$ and $\partial / \partial n$. The tangential velocities get a homogeneous Neumann condition. The other two values are linear operators on the tangential velocities at the face, and they enter the Jacobian as stencil entries, not as data lagged from the previous step: the normal velocity gets a Neumann condition whose value is the operator $-\sum_t \delta u_t / \delta x_t$, and the pressure a Dirichlet condition whose value is $\mu$ times that operator.
+
+The unknown is the pressure correction $p' = p^{n+1/2} - q$, so the outflow condition is imposed on $p'$. With $B = -\mu \sum_t \partial / \partial x_t$ acting on the tangential velocities and $E$ the linear extrapolation of the cell pressure to the face,
+
+```math
+p'_b = \frac{1}{2} B u^{n+1} + \frac{1}{2} B u^n - E q ,
+```
+
+so that $p^{n+1/2}_b = B (u^n + u^{n+1}) / 2$, the Crank-Nicolson level. The matrix carries the $u^{n+1}$ part and the right-hand side the rest. Taking $q_b$ from the cell values of $q$, rather than from the boundary values of earlier steps, resets the pressure level at every step: a form in which the boundary values of $p'$ only add up over the steps has no restoring force, and the level drifts by the accumulated solver and odd-even errors, which grow as $\Delta t \rightarrow 0$ because the outflow rows couple $p'$ with a coefficient $\Delta t / \rho$.
+
+On a velocity face, the face velocity is the prescribed $\mathbf{u}_b \cdot \mathbf{n}$. On an outflow face it is unknown, and its row is the full Rhie-Chow interpolation (7): $\overline{\mathbf{u}}^{n+1}$ interpolates $u_e$ through its outflow Neumann condition, the face pressure gradient uses the Dirichlet value $p'_b$, and the interpolated cell pressure gradient uses the same interpolation with the same outflow closure, since Rhie-Chow interpolates the velocity $\mathbf{u} + (\Delta t / \rho) \nabla p'$ before its cell pressure gradient is removed. That closure assumes a divergence-free field, which $\nabla p'$ is not, so the correction at the outflow face is $O(h \, \nabla^2 p')$ rather than $O(h^2)$; it is multiplied by $\Delta t / \rho$ and $p' = O(\Delta t)$. The face pressure gradient is affine in $p'_b$: its part with $p'_b = 0$ depends only on the grid and is cached with the parts that depend only on $\Delta t$ and $\rho$, while the part $a_b p'_b$, with $a_b$ the weight of the boundary value in the closure, carries $\mu$ and is added to the outflow-face rows with every Jacobian. With an outflow face the pressure has no null space.
+
+All outflow faces must be normal to the same direction: where two outflow faces meet, the value operator of one would read a velocity whose condition is itself an operator.
+
 ## Spatial Discretization
 
 ### Cartesian Grid
