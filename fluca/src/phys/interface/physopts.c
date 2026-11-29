@@ -109,6 +109,7 @@ PetscErrorCode PhysSetBoundaryCondition(Phys phys, PetscInt face, PhysBC bc)
   PetscValidHeaderSpecific(phys, PHYS_CLASSID, 1);
   PetscCheck(!phys->setupcalled, PetscObjectComm((PetscObject)phys), PETSC_ERR_ARG_WRONGSTATE, "Cannot change a boundary condition after PhysSetUp()");
   PetscCheck(face >= 0 && face < PHYS_MAX_FACES, PetscObjectComm((PetscObject)phys), PETSC_ERR_ARG_OUTOFRANGE, "Face index %" PetscInt_FMT " out of range [0, %d)", face, PHYS_MAX_FACES);
+  PetscCheck(bc.type != PHYS_BC_OUTFLOW || (!bc.fn && !bc.fn_dot), PetscObjectComm((PetscObject)phys), PETSC_ERR_ARG_WRONG, "An outflow boundary condition takes no fn or fn_dot");
   phys->bcs[face] = bc;
   PetscFunctionReturn(PETSC_SUCCESS);
 }

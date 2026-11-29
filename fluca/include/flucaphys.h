@@ -27,6 +27,7 @@ typedef PetscErrorCode PhysBodyForceFn(PetscInt dim, PetscReal t, const PetscRea
 typedef enum {
   PHYS_BC_NONE,
   PHYS_BC_VELOCITY,
+  PHYS_BC_OUTFLOW, /* do-nothing outlet mu du/dn - p n = 0; fn, fn_dot and their contexts are unused */
 } PhysBCType;
 FLUCA_EXTERN const char *PhysBCTypes[];
 

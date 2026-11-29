@@ -66,7 +66,11 @@ struct _p_NS {
   FlucaFD      fd_grad_p[PHYS_MAX_DIM];                  /* dp/dx_d at cells, no BC (one-sided at walls) */
   FlucaFD      fd_negT[PHYS_MAX_DIM];                    /* -T: two-point u_e -> faces normal to e, velocity BCs */
   FlucaFD      fd_D;                                     /* sum_e d/dx_e(U_e): faces -> pressure rows */
-  Mat          negR;                                     /* (-T) G_c + G^st, unscaled */
+  Mat          negR;                                     /* (-T) G_c + G^st, unscaled; only (-T_R) G_c with an outflow face */
+  PetscInt     outflow_dir;                              /* direction normal to the outflow faces; -1 if none */
+  FlucaFD      fd_outflow_div;                           /* -sum_t d(u_t)/dx_t at faces normal to outflow_dir; NULL if none */
+  FlucaFD      fd_outflow_p;                             /* (mu/2) fd_outflow_div: the p' outflow value; mu refreshed per step */
+  FlucaFD      fd_Gst[PHYS_MAX_DIM];                     /* G^st with the outflow p' BCs; NULL if no outflow face */
   Vec          zero;                                     /* evaluates the boundary (affine) part of an operator */
 
   /* Solver --------------------------------------------------------------- */
