@@ -1,0 +1,10 @@
+Row (0, 1): 5 points
+  points[0]: type=grid, i=0, j=1, loc=ELEMENT, c=0, v=1.
+  points[1]: type=grid, i=0, j=0, loc=ELEMENT, c=1, v=-0.25
+  points[2]: type=grid, i=0, j=2, loc=ELEMENT, c=1, v=0.25
+  points[3]: type=boundary(left), i=0, j=0, loc=LEFT, c=1, v=0.03125
+  points[4]: type=boundary(left), i=0, j=2, loc=LEFT, c=1, v=-0.03125
+u at x-face (0, 0): 0.000000
+u at x-face (0, 1): 0.000000
+u at x-face (0, 2): 0.000000
+u at x-face (0, 3): -0.000000

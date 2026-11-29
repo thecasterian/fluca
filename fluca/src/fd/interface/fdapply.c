@@ -45,7 +45,7 @@ PetscErrorCode FlucaFDGetStencilRaw(FlucaFD fd, PetscInt i, PetscInt j, PetscInt
 
 /* With pattern true, scale and TVD refs are left unevaluated and coefficients that may change at run time keep their
    points (both TVD upwind candidates stay grid points): only zeros that come from fixed data are removed */
-static PetscErrorCode GetStencil_Private(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j, PetscInt k, PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
+PetscErrorCode FlucaFDGetStencil_Internal(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j, PetscInt k, PetscBool pattern, PetscInt *npoints, FlucaFDStencilPoint points[])
 {
   FlucaFDStencilPoint merged[FLUCAFD_MAX_STENCIL_SIZE];
   PetscInt            merged_npoints, c;
@@ -79,7 +79,7 @@ PetscErrorCode FlucaFDGetStencil(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
   PetscAssertPointer(npoints, 6);
   PetscAssertPointer(points, 7);
-  PetscCall(GetStencil_Private(fd, t, i, j, k, PETSC_FALSE, npoints, points));
+  PetscCall(FlucaFDGetStencil_Internal(fd, t, i, j, k, PETSC_FALSE, npoints, points));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -177,6 +177,8 @@ PetscErrorCode FlucaFDApply(FlucaFD fd, PetscReal t, DM input_dm, DM output_dm, 
 
 PetscErrorCode FlucaFDApplyDot(FlucaFD fd, PetscReal t, DM input_dm, DM output_dm, Vec x, Vec y)
 {
+  PetscInt c, f;
+
   PetscFunctionBegin;
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
   PetscValidHeaderSpecificType(input_dm, DM_CLASSID, 3, DMSTAG);
@@ -184,6 +186,8 @@ PetscErrorCode FlucaFDApplyDot(FlucaFD fd, PetscReal t, DM input_dm, DM output_d
   PetscValidHeaderSpecific(x, VEC_CLASSID, 5);
   PetscValidHeaderSpecific(y, VEC_CLASSID, 6);
   PetscCheck(fd->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "FlucaFD not setup");
+  for (c = 0; c < FLUCAFD_MAX_COMPONENT; ++c)
+    for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f) PetscCheck(!fd->bcs[c][f].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "FlucaFDApplyDot does not support boundary value operators");
   PetscCall(FlucaFDApply_Private(fd, t, input_dm, output_dm, x, y, PETSC_TRUE));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -213,7 +217,7 @@ static PetscErrorCode GetOperator_Private(FlucaFD fd, DM input_dm, DM output_dm,
         row.k   = k;
         row.c   = fd->output_c;
         row.loc = fd->output_loc;
-        PetscCall(GetStencil_Private(fd, 0., i, j, k, pattern, &npoints, points));
+        PetscCall(FlucaFDGetStencil_Internal(fd, 0., i, j, k, pattern, &npoints, points));
 
         /* Collect only grid stencil points (skip boundary and constant terms) */
         mat_ncols = 0;

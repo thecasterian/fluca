@@ -47,7 +47,7 @@ PetscErrorCode FlucaFDSetOutputLocation(FlucaFD fd, DMStagStencilLocation loc, P
 PetscErrorCode FlucaFDSetBoundaryConditions(FlucaFD fd, PetscInt component, const FlucaFDBoundaryCondition bcs[])
 {
   DM       dm;
-  PetscInt dim, nb;
+  PetscInt dim, nb, f, c, g;
 
   PetscFunctionBegin;
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
@@ -58,6 +58,18 @@ PetscErrorCode FlucaFDSetBoundaryConditions(FlucaFD fd, PetscInt component, cons
   PetscCall(MeshGetDM(fd->mesh, &dm));
   PetscCall(DMGetDimension(dm, &dim));
   nb = 2 * dim;
+  for (f = 0; f < nb; ++f) {
+    FlucaFD op = bcs[f].op;
+
+    if (!op) continue;
+    PetscValidHeaderSpecific(op, FLUCAFD_CLASSID, 3);
+    PetscCheck(bcs[f].type == FLUCAFD_BC_DIRICHLET || bcs[f].type == FLUCAFD_BC_NEUMANN, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator needs a Dirichlet or Neumann condition");
+    PetscCheck(bcs[f].value == 0. && !bcs[f].fn && !bcs[f].fn_dot, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator excludes value, fn and fn_dot");
+    for (c = 0; c < FLUCAFD_MAX_COMPONENT; ++c)
+      for (g = 0; g < 2 * FLUCAFD_MAX_DIM; ++g) PetscCheck(!op->bcs[c][g].op, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONG, "A boundary value operator may not have boundary value operators itself");
+    PetscCall(PetscObjectReference((PetscObject)op));
+  }
+  for (f = 0; f < nb; ++f) PetscCall(FlucaFDDestroy(&fd->bcs[component][f].op));
   PetscCall(PetscArraycpy(fd->bcs[component], bcs, nb));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

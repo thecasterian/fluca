@@ -15,6 +15,7 @@ set(TEST_SRCS
     ex12.c
     ex13.c
     ex14.c
+    ex15.c
 )
 
 foreach(test_src ${TEST_SRCS})
