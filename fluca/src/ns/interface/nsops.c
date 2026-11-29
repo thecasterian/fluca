@@ -242,8 +242,9 @@ static PetscErrorCode RecordOutflowFaces_Private(NS ns, FlucaFD Gst)
    homogeneous Neumann BC on every velocity face, so its boundary-face rows are empty; the two-point
    -T has empty boundary-face rows too (its whole weight is on the boundary datum).
    On outflow faces G^st has the Dirichlet condition p'_b = 0: the closure is affine in p'_b, so the part a_b p'_b,
-   which carries mu, is added by the type outside negR, which stays free of mu. There -T_R closes by extrapolation:
-   it interpolates a pressure gradient, not a velocity. */
+   which carries mu, is added by the type outside negR, which stays free of mu. There the -T of negR differs from
+   fd_negT: it interpolates the pressure gradient G_c p', not a velocity, so it closes by extrapolation instead of the
+   velocity's outflow condition. */
 static PetscErrorCode CreateNegR_Private(NS ns)
 {
   FlucaFDBoundaryCondition pbcs[PHYS_MAX_FACES] = {{0}};
@@ -252,7 +253,7 @@ static PetscErrorCode CreateNegR_Private(NS ns)
   PetscBool                outflow = (PetscBool)(ns->outflow_dir >= 0);
   Mat                      negTmat, Gmat, Gstmat;
   FlucaFD                  Gst[PHYS_MAX_DIM];
-  FlucaFD                  negTR[PHYS_MAX_DIM];
+  FlucaFD                  negTR[PHYS_MAX_DIM]; /* -T of negR with an outflow face: fd_negT, extrapolating at the outflow faces */
   NS_FDList                lnegT, lG, lGst;
   DM                       dm;
   Mesh                     mesh;
