@@ -112,12 +112,7 @@ typedef struct {
   FlucaFDSumOperandLink oplink;
 } FlucaFD_Sum;
 
-typedef struct {
-  PetscInt vel_comp; /* body velocity component imposed on the rows */
-  PetscInt order;    /* interpolation order along grid lines: 1 or 2 */
-} FlucaFD_IBForcing;
-
-#define FLUCAFD_IB_NPOINTTYPES 3 /* MESH_IB_FLUID, MESH_IB_FORCING, MESH_IB_SOLID */
+#define FLUCAFD_IB_NPOINTTYPES 3 /* MESH_IB_FLUID, MESH_IB_GHOST, MESH_IB_SOLID */
 
 typedef struct {
   FlucaFD operand[FLUCAFD_IB_NPOINTTYPES]; /* indexed by MeshIBPointType; referenced; NULL = empty row */

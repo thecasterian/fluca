@@ -2,7 +2,7 @@
 #include <flucasys.h>
 #include <flucaviewer.h>
 #include <fluca/private/flucaviewercgnsimpl.h> /* pcgnslib and CGNSCall, to read the file back */
-#include <fluca/private/meshimpl.h>            /* MeshIBGetLevelSet_Internal, MeshIBGetBodyId_Internal */
+#include <fluca/private/meshimpl.h>            /* MeshIBGetLevelSet_Internal, MeshIBGetBodyId_Internal, ghost records */
 #include <petscdmstag.h>
 
 static const char help[] = "Test Mesh: MeshCartesian on a user-provided DMStag\n"
@@ -83,10 +83,10 @@ static PetscErrorCode PrintCoordinates_Private(Mesh mesh)
 
 /* Bodies: two circles in 2D on [0, 1] x [0, 2], one sphere in 3D on [0, 1] x [0, 2] x [0, 3] */
 static const PetscReal circles[2][3] = {
-  {0.3, 0.6, 0.2 },
-  {0.7, 1.4, 0.25}
+  {0.3, 0.6, 0.2},
+  {0.7, 1.4, 0.2}
 };
-static const PetscReal sphere[4]       = {0.5, 1., 1.5, 0.6};
+static const PetscReal sphere[4]       = {0.5, 1., 1.5, 0.35};
 static const PetscReal circle_added[3] = {0.5, 1., 0.18}; /* disjoint from both circles */
 
 static PetscErrorCode Circle_Private(PetscInt dim, const PetscReal x[], void *ctx, PetscReal *phi)
@@ -298,7 +298,7 @@ static PetscErrorCode CompareIB_Private(Mesh mesh, Mesh loaded)
   }
   for (l = 0; l <= dim; ++l) {
     for (d = 0; d < 3; ++d) e[d] = s[d] + m[d] + (d < dim && l == d + 1 ? ne[d] : 0);
-    /* cnt: original FLUID, FORCING, SOLID, loaded FLUID, FORCING, SOLID, phi mismatches, body-id mismatches, body-2 points */
+    /* cnt: original FLUID, GHOST, SOLID, loaded FLUID, GHOST, SOLID, phi mismatches, body-id mismatches, body-2 points */
     for (d = 0; d < 9; ++d) cnt[d] = 0;
     for (p[2] = s[2]; p[2] < e[2]; ++p[2])
       for (p[1] = s[1]; p[1] < e[1]; ++p[1])
@@ -316,9 +316,31 @@ static PetscErrorCode CompareIB_Private(Mesh mesh, Mesh loaded)
           if (bl == 2) ++cnt[8];
         }
     PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, cnt, 9, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD));
-    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s: original FLUID %" PetscInt_FMT " FORCING %" PetscInt_FMT " SOLID %" PetscInt_FMT ", loaded FLUID %" PetscInt_FMT " FORCING %" PetscInt_FMT " SOLID %" PetscInt_FMT "\n", DMStagStencilLocations[locs[l]], cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5]));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s: original FLUID %" PetscInt_FMT " GHOST %" PetscInt_FMT " SOLID %" PetscInt_FMT ", loaded FLUID %" PetscInt_FMT " GHOST %" PetscInt_FMT " SOLID %" PetscInt_FMT "\n", DMStagStencilLocations[locs[l]], cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5]));
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "  LevelSet mismatches %" PetscInt_FMT ", BodyId mismatches %" PetscInt_FMT ", body 2 points %" PetscInt_FMT "\n", cnt[6], cnt[7], cnt[8]));
   }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Ghost records of the two meshes: same owned records in the same order, with the same intercept, normal and fit nodes */
+static PetscErrorCode CompareRecords_Private(Mesh mesh, Mesh loaded)
+{
+  const MeshIBGhost *gm, *gl;
+  PetscInt           nm, nl, r, d, n;
+
+  PetscFunctionBeginUser;
+  PetscCall(MeshIBGetNumGhosts_Internal(mesh, &nm));
+  PetscCall(MeshIBGetNumGhosts_Internal(loaded, &nl));
+  PetscCheck(nm == nl, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost record counts differ: %" PetscInt_FMT " and %" PetscInt_FMT, nm, nl);
+  PetscCall(MeshIBGetGhosts_Internal(mesh, &gm));
+  PetscCall(MeshIBGetGhosts_Internal(loaded, &gl));
+  for (r = 0; r < nm; ++r) {
+    PetscCheck(gm[r].i == gl[r].i && gm[r].j == gl[r].j && gm[r].k == gl[r].k && gm[r].body == gl[r].body && gm[r].fallback == gl[r].fallback && gm[r].nnb == gl[r].nnb, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost record %" PetscInt_FMT " differs", r);
+    for (d = 0; d < 3; ++d) PetscCheck(PetscAbsReal(gm[r].x_w[d] - gl[r].x_w[d]) <= 1e-14 && PetscAbsReal(gm[r].normal[d] - gl[r].normal[d]) <= 1e-14, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost record %" PetscInt_FMT " intercept or normal differs", r);
+    for (n = 0; n < gm[r].nnb; ++n)
+      for (d = 0; d < 3; ++d) PetscCheck(gm[r].nb[n][d] == gl[r].nb[n][d], PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost record %" PetscInt_FMT " fit nodes differ", r);
+  }
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "records match: yes\n"));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -382,6 +404,8 @@ int main(int argc, char **argv)
     PetscCall(MeshSetUp(loaded));
     PetscCall(PrintBodies_Private(loaded));
     PetscCall(CompareIB_Private(mesh, loaded));
+    /* With an added body the loaded mesh has more ghosts */
+    if (!levelset_load_add) PetscCall(CompareRecords_Private(mesh, loaded));
     PetscCall(MeshDestroy(&loaded));
   } else if (!roundtrip) PetscCall(MeshView(mesh, PETSC_VIEWER_STDOUT_WORLD));
   else {
@@ -435,31 +459,31 @@ int main(int argc, char **argv)
   test:
     suffix: cgns_levelset_2d
     nsize: 1
-    args: -dim 2 -stag_grid_x 8 -stag_grid_y 6 -levelset mesh_ex1_ls_2d.cgns
+    args: -dim 2 -stag_grid_x 16 -stag_grid_y 16 -levelset mesh_ex1_ls_2d.cgns
 
   test:
     suffix: cgns_levelset_3d
     nsize: 1
-    args: -dim 3 -stag_grid_x 4 -stag_grid_y 4 -stag_grid_z 4 -levelset mesh_ex1_ls_3d.cgns
+    args: -dim 3 -stag_grid_x 8 -stag_grid_y 8 -stag_grid_z 8 -levelset mesh_ex1_ls_3d.cgns
 
   test:
     suffix: cgns_levelset_load_2d
     nsize: 1
-    args: -dim 2 -stag_grid_x 8 -stag_grid_y 6 -levelset_load mesh_ex1_ld_2d.cgns
+    args: -dim 2 -stag_grid_x 16 -stag_grid_y 16 -levelset_load mesh_ex1_ld_2d.cgns
 
   test:
     suffix: cgns_levelset_load_3d
     nsize: 1
-    args: -dim 3 -stag_grid_x 4 -stag_grid_y 4 -stag_grid_z 4 -levelset_load mesh_ex1_ld_3d.cgns
+    args: -dim 3 -stag_grid_x 8 -stag_grid_y 8 -stag_grid_z 8 -levelset_load mesh_ex1_ld_3d.cgns
 
   test:
     suffix: cgns_levelset_load_add_2d
     nsize: 1
-    args: -dim 2 -stag_grid_x 8 -stag_grid_y 6 -levelset_load mesh_ex1_ld_add_2d.cgns -levelset_load_add
+    args: -dim 2 -stag_grid_x 16 -stag_grid_y 16 -levelset_load mesh_ex1_ld_add_2d.cgns -levelset_load_add
 
   test:
     suffix: cgns_levelset_load_periodic_2d
     nsize: 1
-    args: -dim 2 -stag_grid_x 4 -stag_grid_y 6 -stag_boundary_type_x periodic -levelset_load mesh_ex1_ld_per_2d.cgns
+    args: -dim 2 -stag_grid_x 16 -stag_grid_y 16 -stag_boundary_type_x periodic -levelset_load mesh_ex1_ld_per_2d.cgns
 
 TEST*/

@@ -1,9 +1,9 @@
 CellInfo fields: Rank(Integer) LevelSet(RealDouble) BodyId(Integer)
 Cells:
-  cell (0, 0): LevelSet 0.294150 (exact 0.294150), BodyId 0 (exact 0)
-  cell (4, 3): LevelSet 0.020833 (exact 0.020833), BodyId 1 (exact 1)
-  cell (7, 5): LevelSet 0.244150 (exact 0.244150), BodyId 1 (exact 1)
-IFaceCenteredSolution: LevelSet(RealDouble) [9 x 6] BodyId(Integer) [9 x 6]
-  face (8, 3): LevelSet 0.130058 (exact 0.130058), BodyId 1 (exact 1)
-JFaceCenteredSolution: LevelSet(RealDouble) [8 x 7] BodyId(Integer) [8 x 7]
-  face (4, 6): LevelSet 0.365554 (exact 0.365554), BodyId 1 (exact 1)
+  cell (0, 0): LevelSet 0.400943 (exact 0.400943), BodyId 0 (exact 0)
+  cell (8, 8): LevelSet 0.177336 (exact 0.177336), BodyId 1 (exact 1)
+  cell (15, 15): LevelSet 0.400943 (exact 0.400943), BodyId 1 (exact 1)
+IFaceCenteredSolution: LevelSet(RealDouble) [17 x 16] BodyId(Integer) [17 x 16]
+  face (16, 8): LevelSet 0.251560 (exact 0.251560), BodyId 1 (exact 1)
+JFaceCenteredSolution: LevelSet(RealDouble) [16 x 17] BodyId(Integer) [16 x 17]
+  face (8, 16): LevelSet 0.423279 (exact 0.423279), BodyId 1 (exact 1)

@@ -15,29 +15,25 @@ FLUCA_EXTERN PetscLogEvent  MESH_SetUp;
 #define MESH_IB_MAX_LOC    4   /* element and one face location per direction */
 #define MESH_IB_MAX_BODIES 127 /* body ids are stored as int8_t */
 
-/* Crossing of the segment from a forcing point to its solid star neighbour.
-   theta is the linear root of phi along the segment; on curved walls x_ib is O(h^2) off
-   the surface, which limits the forcing-row residual to O(h^2) for both interpolation orders. */
-typedef struct {
-  PetscInt  dir;   /* 0, 1, 2 */
-  PetscInt  side;  /* 0: neighbour at index - 1, 1: at index + 1 */
-  PetscReal theta; /* crossing at x_f + theta * (x_n - x_f); linear root of phi */
-  PetscInt  body;  /* body id of the solid neighbour */
-  PetscReal x_ib[3];
-} MeshIBCut;
+#define MESH_IB_GATHER_WIDTH  5  /* reach of the ghost records and of the dm_phi halo, in cells */
+#define MESH_IB_MAX_NEIGHBORS 30 /* fit nodes per ghost record */
 
+/* One owned ghost cell. Indices are unwrapped: a periodic neighbour may lie outside [0, N) and its coordinates are
+   shifted by whole periods (MeshIBGetPointCoordinate_Internal) */
 typedef struct {
-  PetscInt  ncut;
-  MeshIBCut cuts[2 * MESH_MAX_DIM];
-  PetscReal normal[3]; /* unit grad(phi) at the forcing point, pointing into the fluid */
-} MeshIBForcingPoint;
+  PetscInt  i, j, k;   /* ghost cell */
+  PetscInt  body;      /* body id of the ghost */
+  PetscReal x_w[3];    /* wall intercept */
+  PetscReal normal[3]; /* unit, at x_w, pointing into the fluid */
+  PetscReal x_i[3];    /* image point 2 x_w - x_g */
+  PetscBool fallback;  /* intercept from the linear-root fallback */
+  PetscInt  nnb;       /* fit nodes: FLUID cells, element location */
+  PetscInt  nb[MESH_IB_MAX_NEIGHBORS][3];
+} MeshIBGhost;
 
 typedef struct {
   DMStagStencilLocation loc;
   PetscInt              slot; /* slot of loc in the dm_phi local layout */
-  PetscInt              nforcing, maxforcing;
-  MeshIBForcingPoint   *forcing;     /* owned forcing points */
-  PetscHMapI            forcing_map; /* dm_phi local index -> entry of forcing */
 } MeshIBLocation;
 
 typedef struct {
@@ -48,18 +44,20 @@ typedef struct {
   Vec      body_loaded; /* global body ids on dm_phi, from MeshLoad() to MeshSetUp() */
 
   /* Built by MeshSetUp() when nbodies > 0 */
-  DM                  dm_phi;                                  /* compatible with mesh->dm, one dof per classified location */
-  Vec                 phi_local;                               /* every ghosted entry sampled directly, no communication */
-  Vec                 phi_global;                              /* named "LevelSet" */
-  const PetscScalar  *arr_phi;                                 /* read-only array of phi_local, held until destroy */
-  int8_t             *body_id;                                 /* argmin body per entry of phi_local */
-  PetscInt            gx[MESH_MAX_DIM], gn[MESH_MAX_DIM], epe; /* dm_phi ghost corners (0 and 1 beyond dim), entries per element */
-  PetscInt            N[MESH_MAX_DIM];
-  PetscBool           periodic[MESH_MAX_DIM];
-  const PetscScalar **arr_coord[MESH_MAX_DIM]; /* product coordinates of mesh->dm, held until destroy */
-  PetscInt            slot_coord_prev, slot_coord_elem;
-  PetscInt            nloc;
-  MeshIBLocation      locs[MESH_IB_MAX_LOC];
+  DM                 dm_phi;                                  /* layout of mesh->dm, one dof per classified location, box stencil of MESH_IB_GATHER_WIDTH */
+  Vec                phi_local;                               /* every ghosted entry, up to MESH_IB_GATHER_WIDTH, sampled directly */
+  Vec                phi_global;                              /* named "LevelSet" */
+  const PetscScalar *arr_phi;                                 /* read-only array of phi_local, held until destroy */
+  int8_t            *body_id;                                 /* argmin body per entry of phi_local */
+  PetscInt           gx[MESH_MAX_DIM], gn[MESH_MAX_DIM], epe; /* dm_phi ghost corners (0 and 1 beyond dim), entries per element */
+  PetscInt           N[MESH_MAX_DIM];
+  PetscBool          periodic[MESH_MAX_DIM];
+  PetscReal         *coord[MESH_MAX_DIM][2]; /* element centres [0] and faces [1] at index gx + n, entry n */
+  PetscInt           nloc;
+  MeshIBLocation     locs[MESH_IB_MAX_LOC];
+  PetscInt           nghost, maxghost;
+  MeshIBGhost       *ghosts;    /* owned ghost cells, in loop order */
+  PetscHMapI         ghost_map; /* dm_phi local index of the element -> entry of ghosts */
 } MeshIB;
 
 /* Whether loc lies on the faces normal to direction d */
@@ -103,7 +101,9 @@ FLUCA_EXTERN PetscErrorCode MeshIBIsOnGrid_Internal(Mesh, DMStagStencilLocation,
 FLUCA_EXTERN PetscErrorCode MeshIBGetLevelSet_Internal(Mesh, DMStagStencilLocation, PetscInt, PetscInt, PetscInt, PetscReal *);
 FLUCA_EXTERN PetscErrorCode MeshIBGetBodyId_Internal(Mesh, DMStagStencilLocation, PetscInt, PetscInt, PetscInt, PetscInt *);
 FLUCA_EXTERN PetscErrorCode MeshIBGetPointCoordinate_Internal(Mesh, DMStagStencilLocation, PetscInt, PetscInt, PetscInt, PetscReal[]);
-FLUCA_EXTERN PetscErrorCode MeshIBGetForcingPoint_Internal(Mesh, DMStagStencilLocation, PetscInt, PetscInt, PetscInt, const MeshIBForcingPoint **);
+FLUCA_EXTERN PetscErrorCode MeshIBGetGhost_Internal(Mesh, PetscInt, PetscInt, PetscInt, const MeshIBGhost **);
+FLUCA_EXTERN PetscErrorCode MeshIBGetNumGhosts_Internal(Mesh, PetscInt *);
+FLUCA_EXTERN PetscErrorCode MeshIBGetGhosts_Internal(Mesh, const MeshIBGhost **);
 FLUCA_EXTERN PetscErrorCode MeshIBEvaluateBodyVelocity_Internal(Mesh, PetscInt, PetscReal, const PetscReal[], PetscBool, PetscScalar[]);
 
 /* MESHCARTESIAN immersed boundary setup, defined in impls/cartesian/cartesianib.c */

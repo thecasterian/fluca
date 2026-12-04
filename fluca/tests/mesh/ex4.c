@@ -99,7 +99,7 @@ static PetscErrorCode Compare_Private(Mesh ms, Mesh ml, DMStagStencilLocation lo
   DM              dm;
   PetscInt        dim, s[3], m[3], ne[3], e[3], i, j, k, d, cnt[4] = {0, 0, 0, 0}, sum[4];
   MeshIBPointType ts, tl;
-  const char      sym[3] = {'.', 'f', '#'};
+  const char      sym[3] = {'.', 'g', '#'};
   PetscMPIInt     size;
 
   PetscFunctionBeginUser;
@@ -127,7 +127,7 @@ static PetscErrorCode Compare_Private(Mesh ms, Mesh ml, DMStagStencilLocation lo
       if (print_map && size == 1) PetscCall(PetscPrintf(PETSC_COMM_WORLD, "\n"));
     }
   PetscCallMPI(MPIU_Allreduce(cnt, sum, 4, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD));
-  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s: fluid %" PetscInt_FMT ", forcing %" PetscInt_FMT ", solid %" PetscInt_FMT ", mismatches %" PetscInt_FMT "\n", DMStagStencilLocations[loc], sum[0], sum[1], sum[2], sum[3]));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s: fluid %" PetscInt_FMT ", ghost %" PetscInt_FMT ", solid %" PetscInt_FMT ", mismatches %" PetscInt_FMT "\n", DMStagStencilLocations[loc], sum[0], sum[1], sum[2], sum[3]));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

@@ -116,7 +116,7 @@ PetscErrorCode FlucaFDCreate_IBSelect(FlucaFD fd)
 /* Picks the operand for each row by its IB point type; a NULL operand yields an empty row.
    Each row uses its operand's domain boundary conditions: set them on the operands, not on the select (setting them on the select is an error at setup).
    Point types are exact only at owned points, so query its stencils at owned rows only. Must be the outermost operator. */
-PetscErrorCode FlucaFDIBSelectCreate(FlucaFD fluid, FlucaFD forcing, FlucaFD solid, FlucaFD *fd)
+PetscErrorCode FlucaFDIBSelectCreate(FlucaFD fluid, FlucaFD ghost, FlucaFD solid, FlucaFD *fd)
 {
   FlucaFD  ops[FLUCAFD_IB_NPOINTTYPES];
   FlucaFD  first = NULL;
@@ -125,12 +125,12 @@ PetscErrorCode FlucaFDIBSelectCreate(FlucaFD fluid, FlucaFD forcing, FlucaFD sol
 
   PetscFunctionBegin;
   if (fluid) PetscValidHeaderSpecific(fluid, FLUCAFD_CLASSID, 1);
-  if (forcing) PetscValidHeaderSpecific(forcing, FLUCAFD_CLASSID, 2);
+  if (ghost) PetscValidHeaderSpecific(ghost, FLUCAFD_CLASSID, 2);
   if (solid) PetscValidHeaderSpecific(solid, FLUCAFD_CLASSID, 3);
   PetscAssertPointer(fd, 4);
-  ops[MESH_IB_FLUID]   = fluid;
-  ops[MESH_IB_FORCING] = forcing;
-  ops[MESH_IB_SOLID]   = solid;
+  ops[MESH_IB_FLUID] = fluid;
+  ops[MESH_IB_GHOST] = ghost;
+  ops[MESH_IB_SOLID] = solid;
   for (type = 0; type < FLUCAFD_IB_NPOINTTYPES; ++type) {
     if (!ops[type]) continue;
     PetscCheck(ops[type]->setupcalled, PetscObjectComm((PetscObject)ops[type]), PETSC_ERR_ARG_WRONGSTATE, "%s operand must be set up before calling FlucaFDIBSelectCreate", MeshIBPointTypes[type]);

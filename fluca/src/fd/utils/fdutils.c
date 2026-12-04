@@ -101,25 +101,14 @@ PetscErrorCode FlucaFDEvaluateBCValueDot_Internal(FlucaFD fd, const FlucaFDBound
 
 PetscErrorCode FlucaFDEvaluateIBValue_Internal(FlucaFD fd, PetscReal t, const FlucaFDStencilPoint *point, PetscBool dot, PetscScalar *value)
 {
-  const MeshIBForcingPoint *fp;
-  PetscReal                 x[3];
-  PetscScalar               u[3];
-  PetscInt                  body = -1, n;
+  PetscReal   x[3];
+  PetscScalar u[3];
+  PetscInt    body;
 
   PetscFunctionBegin;
-  if (point->boundary_face < 0) {
-    PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, point->loc, point->i, point->j, point->k, x));
-    PetscCall(MeshIBGetBodyId_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &body));
-  } else {
-    PetscCall(MeshIBGetForcingPoint_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &fp));
-    PetscCheck(fp, PETSC_COMM_SELF, PETSC_ERR_PLIB, "No forcing record at (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ")", point->i, point->j, point->k);
-    for (n = 0; n < fp->ncut; ++n) {
-      if (2 * fp->cuts[n].dir + fp->cuts[n].side != point->boundary_face) continue;
-      body = fp->cuts[n].body;
-      PetscCall(PetscArraycpy(x, fp->cuts[n].x_ib, 3));
-    }
-    PetscCheck(body >= 0, PETSC_COMM_SELF, PETSC_ERR_PLIB, "No cut %" PetscInt_FMT " at forcing point (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ")", point->boundary_face, point->i, point->j, point->k);
-  }
+  PetscCheck(point->boundary_face < 0, PETSC_COMM_SELF, PETSC_ERR_SUP, "Immersed-boundary point with boundary face %" PetscInt_FMT " is not supported", point->boundary_face);
+  PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, point->loc, point->i, point->j, point->k, x));
+  PetscCall(MeshIBGetBodyId_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &body));
   PetscCheck(point->c >= 0 && point->c < fd->dim, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Velocity component %" PetscInt_FMT " out of range [0, %" PetscInt_FMT ")", point->c, fd->dim);
   PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, body, t, x, dot, u));
   *value = u[point->c];
