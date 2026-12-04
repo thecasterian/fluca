@@ -12,6 +12,7 @@ set(TEST_SRCS
     ex9.c
     ex10.c
     ex11.c
+    ex12.c
     ex13.c
     ex14.c
     ex15.c

@@ -11,6 +11,7 @@
 #define FLUCAFD_COEFF_ATOL       1e-10
 #define FLUCAFD_COEFF_RTOL       1e-8
 #define FLUCAFD_TVD_GRAD_TOL     1e-30
+#define FLUCAFD_FD_DOT_STEP      1e-5 /* relative time step of the finite-difference time derivative of boundary values */
 
 FLUCA_EXTERN PetscBool      FlucaFDRegisterAllCalled;
 FLUCA_EXTERN PetscErrorCode FlucaFDRegisterAll(void);
@@ -56,6 +57,7 @@ struct _p_FlucaFD {
   PetscBool           is_last_rank[FLUCAFD_MAX_DIM];
   PetscBool           periodic[FLUCAFD_MAX_DIM];
   PetscInt            stencil_width;
+  PetscInt            gather_width; /* > 0: stencils read input points up to this far from the owned range */
   const PetscScalar **arr_coord[FLUCAFD_MAX_DIM];
   PetscInt            slot_coord_prev, slot_coord_elem;
   FlucaFDTermLink     termlink;
@@ -117,6 +119,8 @@ typedef struct {
 typedef struct {
   FlucaFD operand[FLUCAFD_IB_NPOINTTYPES]; /* indexed by MeshIBPointType; referenced; NULL = empty row */
 } FlucaFD_IBSelect;
+
+FLUCA_INTERN PetscErrorCode FlucaFDIBGhostEvaluateDatum_Internal(FlucaFD, PetscReal, PetscInt, PetscInt, PetscInt, PetscBool, PetscScalar *);
 
 FLUCA_EXTERN PetscBool      FlucaFDLimiterRegisterAllCalled;
 FLUCA_EXTERN PetscErrorCode FlucaFDLimiterRegisterAll(void);

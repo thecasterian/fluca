@@ -6,6 +6,7 @@ FLUCA_EXTERN PetscErrorCode FlucaFDCreate_Scale(FlucaFD);
 FLUCA_EXTERN PetscErrorCode FlucaFDCreate_Sum(FlucaFD);
 FLUCA_EXTERN PetscErrorCode FlucaFDCreate_SecondOrderTVD(FlucaFD);
 FLUCA_EXTERN PetscErrorCode FlucaFDCreate_IBSelect(FlucaFD);
+FLUCA_EXTERN PetscErrorCode FlucaFDCreate_IBGhost(FlucaFD);
 
 PetscErrorCode FlucaFDRegister(const char sname[], PetscErrorCode (*function)(FlucaFD))
 {
@@ -27,5 +28,6 @@ PetscErrorCode FlucaFDRegisterAll(void)
   PetscCall(FlucaFDRegister(FLUCAFDSUM, FlucaFDCreate_Sum));
   PetscCall(FlucaFDRegister(FLUCAFDSECONDORDERTVD, FlucaFDCreate_SecondOrderTVD));
   PetscCall(FlucaFDRegister(FLUCAFDIBSELECT, FlucaFDCreate_IBSelect));
+  PetscCall(FlucaFDRegister(FLUCAFDIBGHOST, FlucaFDCreate_IBGhost));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

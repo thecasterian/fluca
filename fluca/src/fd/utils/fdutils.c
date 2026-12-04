@@ -2,8 +2,6 @@
 #include <fluca/private/meshimpl.h>
 #include <petscdmda.h>
 
-#define FLUCAFD_FD_DOT_STEP 1e-5
-
 /* Build the spatial coordinate array for a boundary point */
 static PetscErrorCode EvaluateBCCoordinate_Private(FlucaFD fd, PetscInt boundary_face, PetscInt i, PetscInt j, PetscInt k, PetscReal x[])
 {
@@ -106,6 +104,12 @@ PetscErrorCode FlucaFDEvaluateIBValue_Internal(FlucaFD fd, PetscReal t, const Fl
   PetscInt    body;
 
   PetscFunctionBegin;
+  if (point->boundary_face == 0) {
+    /* Wall datum of a ghost cell, from the FLUCAFDIBGHOST that made the point */
+    PetscCheck(point->src, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Wall datum point at (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has no source operator", point->i, point->j, point->k);
+    PetscCall(FlucaFDIBGhostEvaluateDatum_Internal(point->src, t, point->i, point->j, point->k, dot, value));
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
   PetscCheck(point->boundary_face < 0, PETSC_COMM_SELF, PETSC_ERR_SUP, "Immersed-boundary point with boundary face %" PetscInt_FMT " is not supported", point->boundary_face);
   PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, point->loc, point->i, point->j, point->k, x));
   PetscCall(MeshIBGetBodyId_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &body));
@@ -257,7 +261,7 @@ static PetscBool FlucaFDStencilPointsSame_Private(const FlucaFDStencilPoint *a, 
     if (!FlucaFDScaleRefsSame_Private(a, b)) return PETSC_FALSE;
     return FlucaFDTVDRefsSame_Private(a, b);
   case FLUCAFD_STENCIL_IB:
-    if (!(a->i == b->i && a->j == b->j && a->k == b->k && a->c == b->c && a->loc == b->loc && a->boundary_face == b->boundary_face)) return PETSC_FALSE;
+    if (!(a->i == b->i && a->j == b->j && a->k == b->k && a->c == b->c && a->loc == b->loc && a->boundary_face == b->boundary_face && a->src == b->src)) return PETSC_FALSE;
     if (!FlucaFDScaleRefsSame_Private(a, b)) return PETSC_FALSE;
     return FlucaFDTVDRefsSame_Private(a, b);
   case FLUCAFD_STENCIL_GRID:

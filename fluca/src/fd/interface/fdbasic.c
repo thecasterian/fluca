@@ -48,6 +48,7 @@ PetscErrorCode FlucaFDCreate(MPI_Comm comm, FlucaFD *fd)
     f->arr_coord[d]     = NULL;
   }
   f->stencil_width   = PETSC_DETERMINE;
+  f->gather_width    = 0;
   f->slot_coord_prev = 0;
   f->slot_coord_elem = 0;
   f->termlink        = NULL;
