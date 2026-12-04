@@ -52,7 +52,8 @@ typedef struct {
   PetscInt           gx[MESH_MAX_DIM], gn[MESH_MAX_DIM], epe; /* dm_phi ghost corners (0 and 1 beyond dim), entries per element */
   PetscInt           N[MESH_MAX_DIM];
   PetscBool          periodic[MESH_MAX_DIM];
-  PetscReal         *coord[MESH_MAX_DIM][2]; /* element centres [0] and faces [1] at index gx + n, entry n */
+  PetscReal         *coord[MESH_MAX_DIM][2];                       /* element centres [0] and faces [1] at index gx + n, entry n */
+  PetscReal          face_lo[MESH_MAX_DIM], face_hi[MESH_MAX_DIM]; /* coordinates of domain faces 0 and N */
   PetscInt           nloc;
   MeshIBLocation     locs[MESH_IB_MAX_LOC];
   PetscInt           nghost, maxghost;

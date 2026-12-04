@@ -72,9 +72,11 @@ static PetscErrorCode GatherCoordinates_Private(Mesh mesh)
     PetscCall(VecGetArrayRead(all, &a));
     PetscCall(PetscMalloc1(ib->gn[d], &ib->coord[d][0]));
     PetscCall(PetscMalloc1(ib->gn[d], &ib->coord[d][1]));
-    L   = PetscRealPart(a[N] - a[0]);
-    hlo = PetscRealPart(a[1] - a[0]);
-    hhi = PetscRealPart(a[N] - a[N - 1]);
+    ib->face_lo[d] = PetscRealPart(a[0]);
+    ib->face_hi[d] = PetscRealPart(a[N]);
+    L              = PetscRealPart(a[N] - a[0]);
+    hlo            = PetscRealPart(a[1] - a[0]);
+    hhi            = PetscRealPart(a[N] - a[N - 1]);
     for (n = 0; n < ib->gn[d]; ++n) {
       p = ib->gx[d] + n;
       if (ib->periodic[d]) {
@@ -235,7 +237,7 @@ static PetscErrorCode FitIntercept_Private(Mesh mesh, const PetscInt g[], const 
 
 /* Wall intercept at the nearest linear-root crossing toward a FLUID star neighbour; normal from the central-difference
    (one-sided at the domain edge) gradient of the element phi, or the sum of the fluid directions where that vanishes */
-static PetscErrorCode FallbackIntercept_Private(Mesh mesh, const PetscInt g[], const PetscReal xg[], PetscReal phig, MeshIBGhost *rec, PetscBool *degenerate)
+static PetscErrorCode FallbackIntercept_Private(Mesh mesh, const PetscInt g[], const PetscReal xg[], PetscReal phig, MeshIBGhost *rec, PetscBool *degenerate, PetscBool *found)
 {
   const MeshIB         *ib   = &mesh->ib;
   const MeshIBLocation *elem = &ib->locs[0];
@@ -269,7 +271,7 @@ static PetscErrorCode FallbackIntercept_Private(Mesh mesh, const PetscInt g[], c
     if (xn[1][d] > xn[0][d]) rec->normal[d] = (phin[1] - phin[0]) / (xn[1][d] - xn[0][d]);
     norm += rec->normal[d] * rec->normal[d];
   }
-  PetscCheck(best < PETSC_MAX_REAL, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has no fluid star neighbour", g[0], g[1], g[2]);
+  *found      = (PetscBool)(best < PETSC_MAX_REAL);
   norm        = PetscSqrtReal(norm);
   *degenerate = (PetscBool)(norm < 1e-12);
   if (*degenerate) {
@@ -282,6 +284,13 @@ static PetscErrorCode FallbackIntercept_Private(Mesh mesh, const PetscInt g[], c
     for (d = 0; d < mesh->dim; ++d) rec->normal[d] /= norm;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+/* Per-ghost failures, raised collectively by BuildGhostRecords_Private */
+#define MESH_IB_FAIL_THIN    0
+#define MESH_IB_FAIL_FEW     1
+#define MESH_IB_FAIL_IMAGE   2
+#define MESH_IB_FAIL_NOFLUID 3
+#define MESH_IB_FAIL_WIDTH   4
 
 typedef struct {
   PetscReal dist;
@@ -298,8 +307,9 @@ static PetscBool CandidateBefore_Private(const Candidate *a, const Candidate *b)
 }
 
 /* Fit nodes of a record: the nearest FLUID elements to x_i within index distance 2 of the cell containing x_i. Returns
-   the number of candidates found, which may be below the minimum. */
-static PetscErrorCode FindFitNodes_Private(Mesh mesh, const PetscInt g[], MeshIBGhost *rec, PetscInt *ncand)
+   the number of candidates found, which may be below the minimum. *code is 0 on success, MESH_IB_FAIL_IMAGE when the
+   image point lies too far, MESH_IB_FAIL_WIDTH when a fit node lies beyond the gather width. */
+static PetscErrorCode FindFitNodes_Private(Mesh mesh, const PetscInt g[], MeshIBGhost *rec, PetscInt *ncand, PetscInt *code)
 {
   const MeshIB         *ib   = &mesh->ib;
   const MeshIBLocation *elem = &ib->locs[0];
@@ -313,10 +323,10 @@ static PetscErrorCode FindFitNodes_Private(Mesh mesh, const PetscInt g[], MeshIB
     found = PETSC_FALSE;
     /* An image point beyond a non-periodic domain takes the nearest in-domain cell; the local range holds no points
        beyond it */
-    if (!ib->periodic[d] && rec->x_i[d] < ib->coord[d][1][-ib->gx[d]]) {
+    if (!ib->periodic[d] && rec->x_i[d] < ib->face_lo[d]) {
       c[d]  = 0;
       found = (PetscBool)(PetscAbsInt(g[d]) <= reach);
-    } else if (!ib->periodic[d] && rec->x_i[d] >= ib->coord[d][1][ib->N[d] - ib->gx[d]]) {
+    } else if (!ib->periodic[d] && rec->x_i[d] >= ib->face_hi[d]) {
       c[d]  = ib->N[d] - 1;
       found = (PetscBool)(PetscAbsInt(ib->N[d] - 1 - g[d]) <= reach);
     }
@@ -328,8 +338,12 @@ static PetscErrorCode FindFitNodes_Private(Mesh mesh, const PetscInt g[], MeshIB
         found = PETSC_TRUE;
       }
     }
-    PetscCheck(found, PETSC_COMM_SELF, PETSC_ERR_SUP, "Image point of ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") lies more than %d cells away", g[0], g[1], g[2], MESH_IB_GATHER_WIDTH - 2);
+    if (!found) {
+      *code = MESH_IB_FAIL_IMAGE;
+      PetscFunctionReturn(PETSC_SUCCESS);
+    }
   }
+  *code  = 0;
   *ncand = 0;
   for (off[2] = mesh->dim > 2 ? -2 : 0; off[2] <= (mesh->dim > 2 ? 2 : 0); ++off[2])
     for (off[1] = -2; off[1] <= 2; ++off[1])
@@ -362,23 +376,34 @@ static PetscErrorCode FindFitNodes_Private(Mesh mesh, const PetscInt g[], MeshIB
   for (n = 0; n < rec->nnb; ++n)
     for (d = 0; d < 3; ++d) {
       rec->nb[n][d] = cand[n].p[d];
-      PetscCheck(PetscAbsInt(cand[n].p[d] - g[d]) <= MESH_IB_GATHER_WIDTH, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Fit node (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") of ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") is beyond the gather width",
-                 cand[n].p[0], cand[n].p[1], cand[n].p[2], g[0], g[1], g[2]);
+      if (PetscAbsInt(cand[n].p[d] - g[d]) > MESH_IB_GATHER_WIDTH) *code = MESH_IB_FAIL_WIDTH;
     }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* One record per owned GHOST element. The checks that reject a geometry (thin bodies, too few fit nodes) are made
-   collective: every rank raises the error of the first failing ghost in global (k, j, i) order. */
+/* Record the first failure of this rank: its global (k, j, i) key, the failure code, the ghost and one datum */
+static void SetFail_Private(const MeshIB *ib, const PetscInt p[], PetscInt code, PetscInt info, PetscInt *key, PetscInt fail[])
+{
+  *key    = (p[2] * ib->N[1] + p[1]) * ib->N[0] + p[0];
+  fail[0] = code;
+  fail[1] = p[0];
+  fail[2] = p[1];
+  fail[3] = p[2];
+  fail[4] = info;
+}
+
+/* One record per owned GHOST element. Every per-ghost failure (thin body, too few fit nodes, image point too far, and
+   the internal checks) is raised collectively: every rank raises the error of the first failing ghost in global
+   (k, j, i) order, so no rank is left waiting in the reduction. */
 static PetscErrorCode BuildGhostRecords_Private(Mesh mesh)
 {
   MeshIB         *ib   = &mesh->ib;
   MeshIBLocation *elem = &ib->locs[0];
   MPI_Comm        comm;
-  PetscInt        s[3], e[3], m[3], p[3], q[3], d, side, idx, nidx, ncand, minfluid = mesh->dim == 2 ? 9 : 20;
+  PetscInt        s[3], e[3], m[3], p[3], q[3], d, side, idx, nidx, ncand, code, minfluid = mesh->dim == 2 ? 9 : 20;
   PetscInt        fail[5], key = PETSC_INT_MAX, gkey;
   PetscReal       xg[3], hg, phig;
-  PetscBool       on, ok, degenerate, fluid[2];
+  PetscBool       on, ok, degenerate, found, fluid[2];
   MeshIBPointType type;
   MeshIBGhost     rec, *grown;
 
@@ -416,7 +441,11 @@ static PetscErrorCode BuildGhostRecords_Private(Mesh mesh)
         PetscCall(FitIntercept_Private(mesh, p, xg, hg, &rec, &ok));
         if (!ok) {
           rec.fallback = PETSC_TRUE;
-          PetscCall(FallbackIntercept_Private(mesh, p, xg, phig, &rec, &degenerate));
+          PetscCall(FallbackIntercept_Private(mesh, p, xg, phig, &rec, &degenerate, &found));
+          if (!found) {
+            SetFail_Private(ib, p, MESH_IB_FAIL_NOFLUID, 0, &key, fail);
+            break;
+          }
         }
 
         /* Thin check: fluid on both sides along axis a, with the wall facing that axis (|n_a| > 0.5, within about 60
@@ -435,26 +464,18 @@ static PetscErrorCode BuildGhostRecords_Private(Mesh mesh)
             PetscCall(MeshIBGetLocalIndex_Internal(mesh, elem, q[0], q[1], q[2], &nidx));
             fluid[side] = (PetscBool)(PetscRealPart(ib->arr_phi[nidx]) >= 0.);
           }
-          if (fluid[0] && fluid[1] && (degenerate || PetscAbsReal(rec.normal[d]) > 0.5) && key == PETSC_INT_MAX) {
-            key     = (p[2] * ib->N[1] + p[1]) * ib->N[0] + p[0];
-            fail[0] = 0;
-            fail[1] = p[0];
-            fail[2] = p[1];
-            fail[3] = p[2];
-            fail[4] = d;
-          }
+          if (fluid[0] && fluid[1] && (degenerate || PetscAbsReal(rec.normal[d]) > 0.5) && key == PETSC_INT_MAX) SetFail_Private(ib, p, MESH_IB_FAIL_THIN, d, &key, fail);
         }
         if (key < PETSC_INT_MAX) break;
 
         for (d = 0; d < mesh->dim; ++d) rec.x_i[d] = 2. * rec.x_w[d] - xg[d];
-        PetscCall(FindFitNodes_Private(mesh, p, &rec, &ncand));
+        PetscCall(FindFitNodes_Private(mesh, p, &rec, &ncand, &code));
+        if (code) {
+          SetFail_Private(ib, p, code, 0, &key, fail);
+          break;
+        }
         if (ncand < minfluid) {
-          key     = (p[2] * ib->N[1] + p[1]) * ib->N[0] + p[0];
-          fail[0] = 1;
-          fail[1] = p[0];
-          fail[2] = p[1];
-          fail[3] = p[2];
-          fail[4] = ncand;
+          SetFail_Private(ib, p, MESH_IB_FAIL_FEW, ncand, &key, fail);
           break;
         }
         if (ib->nghost == ib->maxghost) {
@@ -472,7 +493,10 @@ static PetscErrorCode BuildGhostRecords_Private(Mesh mesh)
   if (key != gkey)
     for (d = 0; d < 5; ++d) fail[d] = PETSC_INT_MIN;
   PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, fail, 5, MPIU_INT, MPI_MAX, comm));
-  PetscCheck(fail[0] != 0, comm, PETSC_ERR_SUP, "Ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has fluid on both sides along direction %" PetscInt_FMT ": bodies thinner than two cells are not supported", fail[1], fail[2], fail[3], fail[4]);
+  PetscCheck(fail[0] != MESH_IB_FAIL_THIN, comm, PETSC_ERR_SUP, "Ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has fluid on both sides along direction %" PetscInt_FMT ": bodies thinner than two cells are not supported", fail[1], fail[2], fail[3], fail[4]);
+  PetscCheck(fail[0] != MESH_IB_FAIL_IMAGE, comm, PETSC_ERR_SUP, "Image point of ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") lies more than %d cells away", fail[1], fail[2], fail[3], MESH_IB_GATHER_WIDTH - 2);
+  PetscCheck(fail[0] != MESH_IB_FAIL_NOFLUID, comm, PETSC_ERR_PLIB, "Ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has no fluid star neighbour", fail[1], fail[2], fail[3]);
+  PetscCheck(fail[0] != MESH_IB_FAIL_WIDTH, comm, PETSC_ERR_PLIB, "A fit node of ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") is beyond the gather width", fail[1], fail[2], fail[3]);
   SETERRQ(comm, PETSC_ERR_SUP, "Ghost cell (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has only %" PetscInt_FMT " fluid cells near its image point", fail[1], fail[2], fail[3], fail[4]);
 }
 
