@@ -50,6 +50,7 @@ static PetscErrorCode CreateCircleMesh_Private(const Quadric *q, IBBodyVelocityF
 {
   PetscFunctionBeginUser;
   PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 32, 32, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, dm));
+  PetscCall(DMSetFromOptions(*dm));
   PetscCall(DMSetUp(*dm));
   PetscCall(DMStagSetUniformCoordinatesProduct(*dm, 0., 1., 0., 1., 0., 0.));
   PetscCall(MeshCartesianCreate(*dm, mesh));
@@ -560,6 +561,12 @@ int main(int argc, char **argv)
     suffix: matrix_vs_apply
     nsize: 1
     args: -test_case matrix_vs_apply
+
+  test:
+    suffix: matrix_vs_apply_par
+    nsize: 1
+    args: -test_case matrix_vs_apply -stag_grid_x 64 -stag_grid_y 64
+    output_file: output/ex13_matrix_vs_apply_par.out
 
   test:
     suffix: bc_per_type

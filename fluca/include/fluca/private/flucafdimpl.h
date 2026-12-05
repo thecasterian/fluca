@@ -58,6 +58,8 @@ struct _p_FlucaFD {
   PetscBool           periodic[FLUCAFD_MAX_DIM];
   PetscInt            stencil_width;
   PetscInt            gather_width; /* > 0: stencils read input points up to this far from the owned range */
+  DM                  gather_src;   /* input DM gather_dm was built for, cached by FlucaFDGetGatherDM_Internal(); referenced */
+  DM                  gather_dm;    /* box-stencil DM of width gather_width with the dofs of gather_src */
   const PetscScalar **arr_coord[FLUCAFD_MAX_DIM];
   PetscInt            slot_coord_prev, slot_coord_elem;
   FlucaFDTermLink     termlink;
@@ -167,6 +169,7 @@ FLUCA_INTERN PetscErrorCode FlucaFDValidateStencilLocation_Internal(DMStagStenci
 FLUCA_INTERN PetscErrorCode FlucaFDUseFaceCoordinate_Internal(DMStagStencilLocation, PetscInt, PetscBool *);
 FLUCA_INTERN PetscErrorCode FlucaFDGetCoordinate_Internal(const PetscScalar **, PetscInt, PetscInt, PetscInt, PetscInt, PetscScalar, PetscScalar, PetscScalar *);
 FLUCA_INTERN PetscErrorCode FlucaFDGetGhostCorners_Internal(FlucaFD, PetscInt, PetscBool, PetscInt *, PetscInt *, PetscInt *);
+FLUCA_INTERN PetscErrorCode FlucaFDGetGatherDM_Internal(FlucaFD, DM, DM *);
 FLUCA_INTERN PetscErrorCode FlucaFDSolveLinearSystem_Internal(PetscInt, PetscScalar[], PetscScalar[], PetscScalar[]);
 FLUCA_INTERN PetscErrorCode FlucaFDAddStencilPoint_Internal(const FlucaFDStencilPoint *, PetscInt *, FlucaFDStencilPoint[]);
 FLUCA_INTERN PetscErrorCode FlucaFDGetBoundaryConditions_Internal(FlucaFD, PetscInt, PetscInt, PetscInt, const FlucaFDBoundaryCondition (**)[2 * FLUCAFD_MAX_DIM]);

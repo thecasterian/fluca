@@ -378,6 +378,12 @@ int main(int argc, char **argv)
     args: -case dirichlet_rotating
 
   test:
+    suffix: dirichlet_rotating_par
+    nsize: 1
+    args: -case dirichlet_rotating -stag_grid_x 64 -stag_grid_y 64
+    output_file: output/ex12_dirichlet_rotating_par.out
+
+  test:
     suffix: neumann
     nsize: 1
     args: -case neumann
@@ -396,6 +402,12 @@ int main(int argc, char **argv)
     suffix: periodic
     nsize: 1
     args: -case periodic -stag_boundary_type_x periodic
+
+  test:
+    suffix: periodic_par
+    nsize: 1
+    args: -case periodic -stag_boundary_type_x periodic -stag_grid_x 64 -stag_grid_y 64
+    output_file: output/ex12_periodic_par.out
 
   test:
     suffix: periodic_wrap

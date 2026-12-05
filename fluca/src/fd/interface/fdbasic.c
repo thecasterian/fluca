@@ -111,6 +111,8 @@ PetscErrorCode FlucaFDDestroy(FlucaFD *fd)
   /* Restore coordinate arrays, which a failed type-specific setup also leaves checked out */
   if ((*fd)->arr_coord[0]) PetscCall(DMStagRestoreProductCoordinateArraysRead((*fd)->dm, &(*fd)->arr_coord[0], &(*fd)->arr_coord[1], &(*fd)->arr_coord[2]));
   PetscCall(DMDestroy(&(*fd)->dm));
+  PetscCall(DMDestroy(&(*fd)->gather_dm));
+  PetscCall(DMDestroy(&(*fd)->gather_src));
   PetscCall(MeshDestroy(&(*fd)->mesh));
 
   /* Destroy term list */

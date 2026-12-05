@@ -321,6 +321,16 @@ static PetscErrorCode IsOffGrid_Private(FlucaFD fd, const FlucaFDStencilPoint *p
     }
     PetscCall(FlucaFDUseFaceCoordinate_Internal(point->loc, d, &use_face_coord));
     PetscCall(FlucaFDGetGhostCorners_Internal(fd, d, use_face_coord, &gxs, &gxm, &gxe));
+    /* With a gather DM the local range is as wide as the gather width, except at a non-periodic domain edge */
+    if (fd->gather_width > fd->stencil_width) {
+      PetscInt extra = fd->gather_width - fd->stencil_width;
+
+      if (!(fd->is_first_rank[d] && !fd->periodic[d])) {
+        gxs -= extra;
+        gxm += extra;
+      }
+      if (!(fd->is_last_rank[d] && !fd->periodic[d])) gxm += extra;
+    }
 
     if (idx < gxs) {
       *is_off_grid = PETSC_TRUE;
