@@ -16,3 +16,5 @@ Select applied to zero along j = 0 (fluid walls 1, 3; ghost walls 2, 4):
   i = 22 SOLID   0.
   i = 23 GHOST   6553.6
   i = 31 FLUID   3276.8
+After setting the fluid bottom wall to 7:
+  i = 0 22937.6

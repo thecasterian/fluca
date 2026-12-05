@@ -4,7 +4,7 @@
 
 static const char help[] = "Test FLUCAFDIBSELECT with FLUCAFDIBGHOST: the extension, the system rows, per-type boundary conditions and composition rules\n"
                            "Options:\n"
-                           "  -test_case <extension|system_rows|matrix_vs_apply|bc_per_type|nested|ghost_in_composition> : case to run\n";
+                           "  -test_case <extension|system_rows|matrix_vs_apply|matrix_vs_apply_rotating|bc_per_type|nested|ghost_in_composition> : case to run\n";
 
 #define OMEGA 1.3
 
@@ -260,21 +260,22 @@ static PetscErrorCode TestSystemRows_Private(void)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* For a body at rest, the assembled extension times u equals the matrix-free apply */
-static PetscErrorCode TestMatrixVsApply_Private(void)
+/* The assembled extension times u equals the matrix-free apply minus the apply-time wall datum, the apply of the zero
+   vector; the datum vanishes for a body at rest and is nonzero for a rotating one */
+static PetscErrorCode TestMatrixVsApply_Private(PetscBool rotating)
 {
   DM                     dm;
   Mesh                   mesh;
   IBBody                 body;
   FlucaFD                ident, ghost, ext, sys;
-  Vec                    u, y, ym;
+  Vec                    u, y, y0, ym;
   Mat                    prealloc, A;
   ISLocalToGlobalMapping ltog;
   PetscInt               m, counts[3];
-  PetscReal              nrm;
+  PetscReal              nrm, nrm0;
 
   PetscFunctionBeginUser;
-  PetscCall(CreateCircleMesh_Private(&circle, NULL, &dm, &body, &mesh));
+  PetscCall(CreateCircleMesh_Private(&circle, rotating ? Rotation_Private : NULL, &dm, &body, &mesh));
   PetscCall(CreateOperators_Private(mesh, &ident, &ghost, &ext, &sys));
   PetscCall(DMStagGetEntries(dm, &m));
   PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
@@ -297,17 +298,26 @@ static PetscErrorCode TestMatrixVsApply_Private(void)
 
   PetscCall(DMCreateGlobalVector(dm, &u));
   PetscCall(DMCreateGlobalVector(dm, &y));
+  PetscCall(DMCreateGlobalVector(dm, &y0));
   PetscCall(DMCreateGlobalVector(dm, &ym));
   PetscCall(Visit_Private(mesh, dm, VISIT_FILL, u, NULL, counts));
   PetscCall(VecZeroEntries(y));
   PetscCall(FlucaFDApply(ext, 0., dm, dm, u, y));
+  PetscCall(VecZeroEntries(y0)); /* FlucaFDApply() adds to y0 */
+  PetscCall(VecSet(ym, 0.));
+  PetscCall(FlucaFDApply(ext, 0., dm, dm, ym, y0));
   PetscCall(MatMult(A, u, ym));
+  PetscCall(VecAXPY(ym, 1., y0));
   PetscCall(VecAXPY(ym, -1., y));
   PetscCall(VecNorm(ym, NORM_INFINITY, &nrm));
+  PetscCall(VecNorm(y0, NORM_INFINITY, &nrm0));
   PetscCheck(nrm < 1e-12, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Matrix and apply differ by %g", (double)nrm);
+  PetscCheck(rotating == (nrm0 > 1e-3), PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Wall datum has norm %g", (double)nrm0);
   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "matrix matches apply: yes\n"));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "wall datum nonzero: %s\n", nrm0 > 1e-3 ? "yes" : "no"));
 
   PetscCall(VecDestroy(&ym));
+  PetscCall(VecDestroy(&y0));
   PetscCall(VecDestroy(&y));
   PetscCall(VecDestroy(&u));
   PetscCall(MatDestroy(&A));
@@ -365,6 +375,7 @@ static PetscErrorCode TestBCPerType_Private(void)
   PetscCall(DMCreateGlobalVector(dm, &x));
   PetscCall(VecDuplicate(x, &y));
   PetscCall(VecZeroEntries(x));
+  PetscCall(VecZeroEntries(y)); /* FlucaFDApply() adds to y */
   PetscCall(FlucaFDApply(sel, 0., dm, dm, x, y));
   PetscCall(DMGetLocalVector(dm, &y_local));
   PetscCall(DMGlobalToLocal(dm, y, INSERT_VALUES, y_local));
@@ -392,6 +403,30 @@ static PetscErrorCode TestBCPerType_Private(void)
     ++ncheck;
   }
   PetscCheck(ncheck > 2, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "No ghost cell on the bottom wall row");
+
+  /* The select reads its operands' conditions live: a wall value set after set-up takes effect */
+  {
+    FlucaFDBoundaryCondition bcs[4] = {{0}};
+
+    bcs[2].type  = FLUCAFD_BC_DIRICHLET;
+    bcs[2].value = 7.;
+    bcs[3].type  = FLUCAFD_BC_DIRICHLET;
+    bcs[3].value = 3.;
+    PetscCall(FlucaFDSetBoundaryConditions(fluid, 0, bcs));
+  }
+  PetscCall(VecZeroEntries(y)); /* FlucaFDApply() adds to y */
+  PetscCall(FlucaFDApply(sel, 0., dm, dm, x, y));
+  PetscCall(DMGetLocalVector(dm, &y_local));
+  PetscCall(DMGlobalToLocal(dm, y, INSERT_VALUES, y_local));
+  vals[0] = 0.;
+  if (s[1] == 0 && s[0] == 0) {
+    pos.i = 0;
+    PetscCall(DMStagVecGetValuesStencil(dm, y_local, 1, &pos, &val));
+    vals[0] = PetscRealPart(val);
+  }
+  PetscCall(DMRestoreLocalVector(dm, &y_local));
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, vals, 1, MPIU_REAL, MPI_SUM, PETSC_COMM_WORLD));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "After setting the fluid bottom wall to 7:\n  i = 0 %g\n", (double)vals[0]));
 
   PetscCall(VecDestroy(&y));
   PetscCall(VecDestroy(&x));
@@ -523,7 +558,7 @@ static PetscErrorCode TestNested_Private(void)
 int main(int argc, char **argv)
 {
   char      test_case[64] = "extension";
-  PetscBool is[6];
+  PetscBool is[7];
 
   PetscFunctionBeginUser;
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
@@ -534,9 +569,11 @@ int main(int argc, char **argv)
   PetscCall(PetscStrcmp(test_case, "bc_per_type", &is[3]));
   PetscCall(PetscStrcmp(test_case, "nested", &is[4]));
   PetscCall(PetscStrcmp(test_case, "ghost_in_composition", &is[5]));
+  PetscCall(PetscStrcmp(test_case, "matrix_vs_apply_rotating", &is[6]));
   if (is[0]) PetscCall(TestExtension_Private());
   else if (is[1]) PetscCall(TestSystemRows_Private());
-  else if (is[2]) PetscCall(TestMatrixVsApply_Private());
+  else if (is[2]) PetscCall(TestMatrixVsApply_Private(PETSC_FALSE));
+  else if (is[6]) PetscCall(TestMatrixVsApply_Private(PETSC_TRUE));
   else if (is[3]) PetscCall(TestBCPerType_Private());
   else if (is[4]) PetscCall(TestNested_Private());
   else if (is[5]) PetscCall(TestGhostInComposition_Private());
@@ -567,6 +604,11 @@ int main(int argc, char **argv)
     nsize: 1
     args: -test_case matrix_vs_apply -stag_grid_x 64 -stag_grid_y 64
     output_file: output/ex13_matrix_vs_apply_par.out
+
+  test:
+    suffix: matrix_vs_apply_rotating
+    nsize: 1
+    args: -test_case matrix_vs_apply_rotating
 
   test:
     suffix: bc_per_type
