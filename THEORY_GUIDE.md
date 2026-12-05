@@ -219,9 +219,9 @@ Faces are classified from their two adjacent cells, not from the level set at th
 
 Each ghost cell $g$ gets a record built once at `MeshSetUp`:
 
-- the wall point $\mathbf{x}_w$, the foot of the normal from the ghost center $\mathbf{x}_g$ onto the zero level set;
+- the wall point $\mathbf{x}_w$, a point on the zero level set approximately at the foot of the normal from the ghost center $\mathbf{x}_g$;
 - the unit normal $\mathbf{n}$ at $\mathbf{x}_w$, pointing into the fluid;
-- the image point $\mathbf{x}_I = 2\mathbf{x}_w - \mathbf{x}_g$, the mirror image of the ghost center;
+- the image point $\mathbf{x}_I = 2\mathbf{x}_w - \mathbf{x}_g$, approximately the mirror image of the ghost center;
 - the fit nodes, a list of FLUID cells that may be owned by other ranks.
 
 $\mathbf{x}_w$ and $\mathbf{n}$ come from the sampled $\phi$ rather than from the body function, since presampled bodies cannot be evaluated off the grid. Around the ghost, a full quadratic $\hat\phi$ is fitted by least squares to the sampled $\phi$ at every cell center and face center within one index of the ghost. Newton's method from $\mathbf{x}_g$ projects onto the zero set of $\hat\phi$,
@@ -232,7 +232,7 @@ $\mathbf{x}_w$ and $\mathbf{n}$ come from the sampled $\phi$ rather than from th
 
 and the normal is $\mathbf{n} = \nabla\hat\phi / |\nabla\hat\phi|$ at the root. For a smooth wall the quadratic locates it to $O(h^3)$.
 
-If the fit is singular, Newton does not converge in 20 iterations, or the root lies farther than $1.5\,h$ from the ghost, the record falls back to the linear root of $\phi$ along the grid edge from the ghost to its nearest FLUID star neighbour, with the normal from central differences of $\phi$ (or the sum of the fluid directions where those vanish). The fallback is what lets bodies with corners set up; it is accurate to about one cell.
+If the fit is singular, Newton does not converge in 20 iterations, or the root lies farther than $1.5\,h_d$ from the ghost along any axis $d$ ($h_d$ being the width of the ghost cell along $d$, so anisotropic cells are judged per axis), the record falls back to the linear root of $\phi$ along the grid edge from the ghost to its nearest FLUID star neighbour, with the normal from central differences of $\phi$ (or the sum of the fluid directions where those vanish). It is the rarer path: the kinked quadratic fit of a body with corners still places the wall to about one cell near a corner and usually takes the Newton path, and the fallback handles the ghosts the fit cannot place. It is accurate to about one cell.
 
 ### Image Point and Fit Nodes
 
@@ -285,7 +285,7 @@ so every ghost row has zero residual on $\mathbf{E}\mathbf{u}$ of any field. Wit
 \left[\mathbf{P}_F \mathbf{A} + \mathbf{B}\right] \mathbf{u} = \mathbf{P}_F \mathbf{r} + \mathbf{b}_\text{ib}(t).
 ```
 
-In FlucaFD these are two operator types. `IBGHOST` produces the weights of (IB1) with the wall datum as a stencil entry that is evaluated when the operator is applied and skipped when it is assembled. `IBSELECT` chooses an operand per point type (FLUID, GHOST, SOLID), so the velocity system rows are `IBSELECT(L, I - IBGHOST, I - IBGHOST)` (at a SOLID cell the row is $u = u_\text{body}$), and the extension is `IBSELECT(I, IBGHOST, IBGHOST)`. An `IBGHOST` operand has rows only at the owned ghost cells of the Mesh, so it can be the outermost operator, a summand or an `IBSELECT` operand, and set-up rejects any composition with an `IBGHOST` operand (form such products as matrices instead).
+In FlucaFD these are two operator types. `IBGHOST` produces the weights of (IB1) with the wall datum as a stencil entry that is evaluated when the operator is applied and skipped when it is assembled. `IBSELECT` chooses an operand per point type (FLUID, GHOST, SOLID), so the velocity system rows are `IBSELECT(L, I - IBGHOST, I - IBGHOST)` (at a SOLID cell the row is $u = u_\text{body}$), and the extension is `IBSELECT(I, IBGHOST, IBGHOST)`. An `IBGHOST` operand has rows only at the owned ghost cells of the Mesh (the Dirichlet one also has rows at SOLID cells, the Neumann one does not), so it can be the outermost operator, a summand or an `IBSELECT` operand, and set-up rejects any composition with an `IBGHOST` operand (form such products as matrices instead).
 
 Pressure uses a Neumann condition, with $g$ a function of position and time that defaults to zero ($\partial p/\partial n = 0$). Choosing the pressure wall condition, in particular a value derived from the normal momentum equation, is part of the coupling below.
 
@@ -296,9 +296,9 @@ A fit reaches up to 5 cells from its ghost, diagonals included, past the width-2
 The limits of the method are:
 
 - **Cells per rank.** Every rank must own at least 5 cells in every used direction, because a DMStag box stencil requires it. The limit applies on one rank too, so a grid smaller than 5 cells in a direction is rejected.
-- **Near a domain wall.** A body within about 2 cells of a non-periodic domain wall may fail set-up: the fit-node search can find 8 candidates where 9 are needed in 2D. Bodies a few cells from the wall, such as the Schäfer-Turek cylinder 15 or more cells away, are unaffected.
+- **Near a domain wall.** A body within about 2 cells of a non-periodic domain wall may fail set-up: the fit-node search can find 8 candidates where 9 are needed in 2D. Bodies farther from the wall are unaffected: the Schäfer-Turek cylinder sits about 1.5 diameters (0.15 m with $D = 0.1$ m) from the walls, which is at least 7 cells even at $h = D/5$.
 - **Thin bodies.** A ghost is _thin_ when both star neighbours along an axis $a$ are FLUID and either $|n_a| > 0.5$ or the normal is degenerate. Such a cell is a ghost for fluid on two opposite sides, which the one-sided extension cannot represent, and set-up fails with an error. A convex cusp of a curved body has $|n_a| \le h/R$ for a body of radius $R$, so bodies of radius two cells or more pass. A plate thinner than two cells and more oblique than about 60 degrees to the axes is not detected.
-- **Corners.** The quadratic fit of a sampled signed distance cannot follow the kink at a sharp corner, so bodies with corners (polylines, triangulations, STL) are set up through the fallback above and the wall is placed to about one cell near a corner. Corners are effectively rounded.
+- **Corners.** The quadratic fit of a sampled signed distance cannot follow the kink at a sharp corner, so for bodies with corners (polylines, triangulations, STL) the wall is placed to about one cell near a corner, whether by the fit or by the fallback above. Corners are effectively rounded.
 
 ### Coupling with the Navier-Stokes Solver
 
