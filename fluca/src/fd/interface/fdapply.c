@@ -93,11 +93,11 @@ PetscErrorCode FlucaFDGetStencil(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j
 }
 
 /* The DM through which fd reads its input when its stencils reach beyond the halo of input_dm: a box-stencil DM of
-   width fd->gather_width with the dofs and global layout of input_dm, so a global vector of input_dm is a global vector
+   width max(fd->gather_width, input_dm stencil width) with the dofs and global layout of input_dm, so a global vector of input_dm is a global vector
    of it. Cached on fd for the last input_dm; owned by fd. */
 PetscErrorCode FlucaFDGetGatherDM_Internal(FlucaFD fd, DM input_dm, DM *gdm)
 {
-  PetscInt dof[4];
+  PetscInt dof[4], width;
 
   PetscFunctionBegin;
   PetscCheck(fd->gather_width > 0, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "FlucaFD has no gather width");
@@ -105,7 +105,9 @@ PetscErrorCode FlucaFDGetGatherDM_Internal(FlucaFD fd, DM input_dm, DM *gdm)
     PetscCall(DMDestroy(&fd->gather_dm));
     PetscCall(DMDestroy(&fd->gather_src));
     PetscCall(DMStagGetDOF(input_dm, &dof[0], &dof[1], &dof[2], &dof[3]));
-    PetscCall(FlucaDMStagCreateWide_Internal(input_dm, dof, fd->gather_width, &fd->gather_dm));
+    /* Never narrower than input_dm: the ghosted range then covers at least what input_dm's own stencil reads */
+    PetscCall(DMStagGetStencilWidth(input_dm, &width));
+    PetscCall(FlucaDMStagCreateWide_Internal(input_dm, dof, PetscMax(fd->gather_width, width), &fd->gather_dm));
     PetscCall(PetscObjectReference((PetscObject)input_dm));
     fd->gather_src = input_dm;
   }

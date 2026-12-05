@@ -1,1 +1,1 @@
-MeshSetUp error: needs at least 5 cells per rank in each direction, rank owns 4 in direction 0
+MeshSetUp error: the immersed boundary gathers level-set values 5 cells beyond each rank, so each rank needs at least 5 cells in each direction; rank owns 4 in direction 0

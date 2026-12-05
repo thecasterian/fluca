@@ -511,9 +511,15 @@ PetscErrorCode MeshIBCreatePhiDM_Cartesian(Mesh mesh)
 {
   MeshIB        *ib      = &mesh->ib;
   const PetscInt dof2[4] = {0, 1, 1, 0}, dof3[4] = {0, 0, 1, 1};
+  PetscInt       nranks[3], d, r;
+  const PetscInt *l[3];
 
   PetscFunctionBegin;
   PetscCheck(mesh->dim == 2 || mesh->dim == 3, PetscObjectComm((PetscObject)mesh), PETSC_ERR_SUP, "ghost-cell immersed boundary needs dimension 2 or 3");
+  PetscCall(DMStagGetNumRanks(mesh->dm, &nranks[0], &nranks[1], &nranks[2]));
+  PetscCall(DMStagGetOwnershipRanges(mesh->dm, &l[0], &l[1], &l[2]));
+  for (d = 0; d < mesh->dim; ++d)
+    for (r = 0; r < nranks[d]; ++r) PetscCheck(l[d][r] >= MESH_IB_GATHER_WIDTH, PetscObjectComm((PetscObject)mesh), PETSC_ERR_ARG_SIZ, "the immersed boundary gathers level-set values %d cells beyond each rank, so each rank needs at least %d cells in each direction; rank owns %" PetscInt_FMT " in direction %" PetscInt_FMT, MESH_IB_GATHER_WIDTH, MESH_IB_GATHER_WIDTH, l[d][r], d);
   PetscCall(FlucaDMStagCreateWide_Internal(mesh->dm, mesh->dim == 2 ? dof2 : dof3, MESH_IB_GATHER_WIDTH, &ib->dm_phi));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

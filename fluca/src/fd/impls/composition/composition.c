@@ -9,7 +9,7 @@ static PetscErrorCode FlucaFDSetUp_Composition(FlucaFD fd)
   PetscCheck(comp->outer, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Outer operator not set");
   PetscCall(FlucaFDValidateOperand_Internal(fd, comp->inner));
   PetscCall(FlucaFDValidateOperand_Internal(fd, comp->outer));
-  PetscCheck(comp->inner->gather_width == 0 && comp->outer->gather_width == 0, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "FLUCAFDIBGHOST stencils exist only at owned ghost rows and cannot be an inner operand of %s; form the product as matrices", FLUCAFDCOMPOSITION);
+  PetscCheck(comp->inner->gather_width == 0 && comp->outer->gather_width == 0, PetscObjectComm((PetscObject)fd), PETSC_ERR_SUP, "FLUCAFDIBGHOST stencils exist only at owned ghost rows and cannot be an operand of %s; form the product as matrices", FLUCAFDCOMPOSITION);
   PetscCheck(comp->inner->output_c == comp->outer->input_c, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "Inner output component (%" PetscInt_FMT ") must match outer input component (%" PetscInt_FMT ")", comp->inner->output_c, comp->outer->input_c);
   PetscCheck(comp->inner->output_loc == comp->outer->input_loc, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "Inner output location must match outer input location");
 
