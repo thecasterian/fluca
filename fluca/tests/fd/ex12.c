@@ -373,6 +373,11 @@ int main(int argc, char **argv)
     args: -case dirichlet_zero
 
   test:
+    suffix: dirichlet_aniso
+    nsize: 1
+    args: -case dirichlet_zero -stag_grid_y 64
+
+  test:
     suffix: dirichlet_rotating
     nsize: 1
     args: -case dirichlet_rotating
@@ -392,6 +397,11 @@ int main(int argc, char **argv)
     suffix: sphere3d
     nsize: 1
     args: -case sphere3d
+
+  test:
+    suffix: sphere3d_aniso
+    nsize: 1
+    args: -case sphere3d -stag_grid_z 32
 
   test:
     suffix: edge

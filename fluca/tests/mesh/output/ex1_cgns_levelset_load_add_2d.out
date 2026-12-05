@@ -2,9 +2,9 @@ Loaded mesh: 3 bodies
   body 0: presampled
   body 1: presampled
   body 2: levelset
-ELEMENT: original FLUID 224 GHOST 24 SOLID 8, loaded FLUID 212 GHOST 36 SOLID 8
-  LevelSet mismatches 58, BodyId mismatches 58, body 2 points 58
-LEFT: original FLUID 246 GHOST 0 SOLID 26, loaded FLUID 236 GHOST 0 SOLID 36
-  LevelSet mismatches 62, BodyId mismatches 62, body 2 points 62
-DOWN: original FLUID 252 GHOST 0 SOLID 20, loaded FLUID 246 GHOST 0 SOLID 26
-  LevelSet mismatches 60, BodyId mismatches 60, body 2 points 60
+ELEMENT: original FLUID 338 GHOST 26 SOLID 20, loaded FLUID 318 GHOST 38 SOLID 28
+  LevelSet mismatches 88, BodyId mismatches 88, body 2 points 88
+LEFT: original FLUID 372 GHOST 0 SOLID 36, loaded FLUID 356 GHOST 0 SOLID 52
+  LevelSet mismatches 96, BodyId mismatches 96, body 2 points 96
+DOWN: original FLUID 366 GHOST 0 SOLID 34, loaded FLUID 352 GHOST 0 SOLID 48
+  LevelSet mismatches 90, BodyId mismatches 90, body 2 points 90

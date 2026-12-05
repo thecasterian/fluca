@@ -170,7 +170,7 @@ static void Monomials_Private(PetscInt dim, const PetscReal y[], PetscReal f[], 
 
 /* Wall intercept and normal from a quadratic fit of the sampled phi at every on-grid location within index distance 1
    of the ghost g, projected by Newton from x_g. *ok is false when the fit is singular, Newton does not converge, or the
-   root lies farther than 1.5 h_g. */
+   root lies farther than 1.5 h_d from x_g along any axis d, h_d being the ghost cell's width along d. */
 static PetscErrorCode FitIntercept_Private(Mesh mesh, const PetscInt g[], const PetscReal xg[], PetscReal hg, MeshIBGhost *rec, PetscBool *ok)
 {
   const MeshIB *ib = &mesh->ib;
@@ -225,7 +225,11 @@ static PetscErrorCode FitIntercept_Private(Mesh mesh, const PetscInt g[], const 
     for (d = 0; d < mesh->dim; ++d) y[d] -= P * gP[d] / gg;
   }
   if (gg == 0.) PetscFunctionReturn(PETSC_SUCCESS);
-  if (PetscSqrtReal(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]) > 1.5) PetscFunctionReturn(PETSC_SUCCESS);
+  for (d = 0; d < mesh->dim; ++d) {
+    PetscReal hd = ib->coord[d][1][g[d] + 1 - ib->gx[d]] - ib->coord[d][1][g[d] - ib->gx[d]];
+
+    if (PetscAbsReal(hg * y[d]) > 1.5 * hd) PetscFunctionReturn(PETSC_SUCCESS);
+  }
   gg = PetscSqrtReal(gg);
   for (d = 0; d < mesh->dim; ++d) {
     rec->x_w[d]    = xg[d] + hg * y[d];

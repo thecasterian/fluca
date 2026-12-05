@@ -251,6 +251,11 @@ int main(int argc, char **argv)
     args: -case circle2d
 
   test:
+    suffix: circle2d_aniso
+    nsize: 1
+    args: -case circle2d -stag_grid_y 96
+
+  test:
     suffix: sphere3d
     nsize: 1
     args: -case sphere3d
