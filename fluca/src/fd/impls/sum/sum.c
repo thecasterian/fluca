@@ -11,8 +11,10 @@ static PetscErrorCode FlucaFDSetUp_Sum(FlucaFD fd)
   /* Set up all operands and validate compatibility */
   PetscCheck(fd->input_loc == fd->output_loc, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Cannot change location");
   PetscCheck(fd->input_c == fd->output_c, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Cannot change component");
+  fd->gather_width = 0;
   for (op = sum->oplink; op != NULL; op = op->next) {
     PetscCall(FlucaFDValidateOperand_Internal(fd, op->fd));
+    fd->gather_width = PetscMax(fd->gather_width, op->fd->gather_width);
     PetscCheck(op->fd->output_loc == fd->output_loc, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "All operands must have the same output stencil location");
     PetscCheck(op->fd->output_c == fd->output_c, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "All operands must have the same output component");
   }

@@ -338,7 +338,8 @@ PetscErrorCode FlucaFDCreate_IBGhost(FlucaFD fd)
    FlucaFDGetOperator() skips. Dirichlet (the default) takes g from the body velocity component c; at SOLID cells it
    outputs that body velocity at the cell centre. FLUID rows are empty.
    Rows exist only at owned ghost cells: use it as the outermost operator, a summand, or a FLUCAFDIBSELECT operand, not
-   as an inner operand. The extension of a field is Select(I, G, G) with I the identity. */
+   as an inner operand. The extension of a field is Select(I, G, G) with I the identity; the system rows of a physical
+   operator L are Select(L, Sum(I, Scale(G, -1)), Sum(I, Scale(G, -1))). */
 PetscErrorCode FlucaFDIBGhostCreate(Mesh mesh, PetscInt c, FlucaFD *fd)
 {
   MPI_Comm comm;
