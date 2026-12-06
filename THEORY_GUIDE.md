@@ -213,6 +213,8 @@ Cell centers are classified from the sign of $\phi$ at the cell and at its star 
 
 There is one layer of ghosts. Neighbours outside a non-periodic domain are ignored, since the domain boundary condition already applies there. Neighbours across a periodic boundary are taken from the periodic image, so classification does not depend on the domain decomposition.
 
+<p align="center"><img src="images/ib-classification.svg" alt="FLUID, GHOST, and SOLID cell centers around a circular body, with the five-point stencil of a FLUID cell next to the wall reaching a ghost" width="760"/></p>
+
 Faces are classified from their two adjacent cells, not from the level set at the face: a face with at least one FLUID adjacent cell is FLUID, because its normal velocity $U$ feeds a fluid continuity row; otherwise it is SOLID. A face on a non-periodic domain boundary takes the type of its one cell. Faces are never GHOST. The face velocity next to the wall is the ordinary Rhie-Chow interpolation (11) evaluated over the ghost values.
 
 ### Wall Point and Normal
@@ -237,6 +239,8 @@ If the fit is singular, Newton does not converge in 20 iterations, or the root l
 ### Image Point and Fit Nodes
 
 The fit nodes of a ghost are the FLUID cell centers nearest to $\mathbf{x}_I$ among the $5 \times 5$ (2D) or $5 \times 5 \times 5$ (3D) block of cells centered on the cell that contains $\mathbf{x}_I$, nearest first with ties broken by grid index. At most 12 nodes are kept in 2D and 30 in 3D. Set-up fails if fewer than 9 (2D) or 20 (3D) are found, since the full quadratic has 6 (2D) or 10 (3D) terms and the wall condition is one more constraint. An image point that falls outside a non-periodic domain is clamped to the nearest in-domain cell.
+
+<p align="center"><img src="images/ib-ghost-record.svg" alt="One ghost record: the ghost center, its wall point and normal, the image point, the 5 x 5 search block around the cell that contains the image point, and the 12 fit nodes nearest the image point" width="760"/></p>
 
 ### Constrained Least-Squares Weights
 
@@ -297,11 +301,11 @@ The limits of the method are:
 
 - **Cells per rank.** Every rank must own at least 5 cells in every used direction, because a DMStag box stencil requires it. The limit applies on one rank too, so a grid smaller than 5 cells in a direction is rejected.
 - **Near a domain wall.** A body within about 2 cells of a non-periodic domain wall may fail set-up: the fit-node search can find 8 candidates where 9 are needed in 2D. Bodies farther from the wall are unaffected: the Schäfer-Turek cylinder sits about 1.5 diameters (0.15 m with $D = 0.1$ m) from the walls, which is at least 7 cells even at $h = D/5$.
+- **Narrow gaps.** Two bodies about 2 cells apart or closer leave too few FLUID cells between them: the fit-node search can find fewer than 9 (2D) or 20 (3D) nodes, and set-up fails with an error. Refining the grid across the gap removes the failure; for example, the two-body set-up in `tests/mesh/ex1.c` fails at 16x16 and passes at 16x24.
 - **Thin bodies.** A ghost is _thin_ when both star neighbours along an axis $a$ are FLUID and either $|n_a| > 0.5$ or the normal is degenerate. Such a cell is a ghost for fluid on two opposite sides, which the one-sided extension cannot represent, and set-up fails with an error. A convex cusp of a curved body has $|n_a| \le h/R$ for a body of radius $R$, so bodies of radius two cells or more pass. A plate thinner than two cells and more oblique than about 60 degrees to the axes is not detected.
 - **Corners.** The quadratic fit of a sampled signed distance cannot follow the kink at a sharp corner, so for bodies with corners (polylines, triangulations, STL) the wall is placed to about one cell near a corner, whether by the fit or by the fallback above. Corners are effectively rounded.
 
 ### Coupling with the Navier-Stokes Solver
-- **Narrow gaps.** Two bodies about 2 cells apart or closer leave too few FLUID cells between them: the fit-node search can find fewer than 9 (2D) or 20 (3D) nodes, and set-up fails with an error. Refining the grid across the gap removes the failure; for example, the two-body set-up in `tests/mesh/ex1.c` fails at 16x16 and passes at 16x24.
 
 The classification, the records, and the operators above are in place, but the NS solver does not use them yet. The planned coupling, not yet implemented, rests on two consequences of the ghost rows.
 
