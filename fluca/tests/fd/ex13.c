@@ -4,7 +4,7 @@
 
 static const char help[] = "Test FLUCAFDIBSELECT with FLUCAFDIBGHOST: the extension, the system rows, per-type boundary conditions and composition rules\n"
                            "Options:\n"
-                           "  -test_case <extension|system_rows|matrix_vs_apply|matrix_vs_apply_rotating|bc_per_type|nested|ghost_in_composition> : case to run\n";
+                           "  -test_case <extension|system_rows|matrix_vs_apply|matrix_vs_apply_rotating|bc_per_type|nested|ghost_in_composition|linear_walls> : case to run\n";
 
 #define OMEGA 1.3
 
@@ -442,6 +442,105 @@ static PetscErrorCode TestBCPerType_Private(void)
 }
 
 /* An IBGHOST stencil exists only at owned ghost rows: a composition over it is rejected at set-up */
+/* The linear field u = x + 2y, used as wall data on the domain walls and on the body */
+static PetscErrorCode Linear_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
+{
+  PetscFunctionBeginUser;
+  *value = x[0] + 2. * x[1];
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode LinearBody_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar u[])
+{
+  PetscFunctionBeginUser;
+  PetscCall(Linear_Private(dim, t, x, ctx, &u[0]));
+  u[1] = 0.;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Select(L, I - G, I - G) with L = d2/dx2 + d2/dy2 and the linear field as Dirichlet data on every wall reproduces the
+   linear field on every row: each operand closes its domain walls with its own stencil, not with the lowest order of
+   all the select's operands (the identity) */
+static PetscErrorCode TestLinearWalls_Private(void)
+{
+  DM                       dm;
+  Mesh                     mesh;
+  IBBody                   body;
+  FlucaFD                  d2[2], lap, ident, ghost, mg, rows, sys, ops[2];
+  FlucaFDBoundaryCondition bcs[4] = {{0}};
+  Vec                      u, y, lu;
+  PetscScalar           ***arr;
+  const PetscScalar      **coord[2];
+  PetscInt                 s[2], m[2], i, j, slot, cslot, f;
+  PetscReal                x[2], nrm;
+
+  PetscFunctionBeginUser;
+  PetscCall(CreateCircleMesh_Private(&circle, LinearBody_Private, &dm, &body, &mesh));
+  for (f = 0; f < 4; ++f) {
+    bcs[f].type = FLUCAFD_BC_DIRICHLET;
+    bcs[f].fn   = Linear_Private;
+  }
+  for (i = 0; i < 2; ++i) {
+    PetscCall(FlucaFDDerivativeCreate(mesh, (FlucaFDDirection)i, 2, 2, DMSTAG_ELEMENT, 0, DMSTAG_ELEMENT, 0, &d2[i]));
+    PetscCall(FlucaFDSetBoundaryConditions(d2[i], 0, bcs));
+    PetscCall(FlucaFDSetUp(d2[i]));
+  }
+  PetscCall(FlucaFDSumCreate(2, d2, &lap));
+  PetscCall(FlucaFDSetBoundaryConditions(lap, 0, bcs));
+  PetscCall(FlucaFDSetUp(lap));
+  PetscCall(FlucaFDDerivativeCreate(mesh, FLUCAFD_X, 0, 1, DMSTAG_ELEMENT, 0, DMSTAG_ELEMENT, 0, &ident));
+  PetscCall(FlucaFDSetUp(ident));
+  PetscCall(FlucaFDIBGhostCreate(mesh, 0, &ghost));
+  PetscCall(FlucaFDSetUp(ghost));
+  PetscCall(FlucaFDScaleCreateConstant(ghost, -1., &mg));
+  PetscCall(FlucaFDSetUp(mg));
+  ops[0] = ident;
+  ops[1] = mg;
+  PetscCall(FlucaFDSumCreate(2, ops, &rows));
+  PetscCall(FlucaFDSetUp(rows));
+  PetscCall(FlucaFDIBSelectCreate(lap, rows, rows, &sys));
+  PetscCall(FlucaFDSetUp(sys));
+
+  /* u = x + 2y at every cell, then y = sys(u) must vanish on every row */
+  PetscCall(DMCreateGlobalVector(dm, &u));
+  PetscCall(DMCreateGlobalVector(dm, &y));
+  PetscCall(DMStagGetCorners(dm, &s[0], &s[1], NULL, &m[0], &m[1], NULL, NULL, NULL, NULL));
+  PetscCall(DMStagGetLocationSlot(dm, DMSTAG_ELEMENT, 0, &slot));
+  PetscCall(DMStagGetProductCoordinateArraysRead(dm, &coord[0], &coord[1], NULL));
+  PetscCall(DMStagGetProductCoordinateLocationSlot(dm, DMSTAG_ELEMENT, &cslot));
+  PetscCall(DMGetLocalVector(dm, &lu));
+  PetscCall(DMStagVecGetArray(dm, lu, &arr));
+  for (j = s[1]; j < s[1] + m[1]; ++j)
+    for (i = s[0]; i < s[0] + m[0]; ++i) {
+      x[0] = PetscRealPart(coord[0][i][cslot]);
+      x[1] = PetscRealPart(coord[1][j][cslot]);
+      PetscCall(Linear_Private(2, 0., x, NULL, &arr[j][i][slot]));
+    }
+  PetscCall(DMStagVecRestoreArray(dm, lu, &arr));
+  PetscCall(DMLocalToGlobal(dm, lu, INSERT_VALUES, u));
+  PetscCall(DMRestoreLocalVector(dm, &lu));
+  PetscCall(DMStagRestoreProductCoordinateArraysRead(dm, &coord[0], &coord[1], NULL));
+  PetscCall(VecZeroEntries(y));
+  PetscCall(FlucaFDApply(sys, 0., dm, dm, u, y));
+  PetscCall(VecNorm(y, NORM_INFINITY, &nrm));
+  PetscCheck(nrm < 1e-9, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Linear field not reproduced: residual %g", (double)nrm);
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "linear field reproduced on all rows: yes\n"));
+
+  PetscCall(VecDestroy(&y));
+  PetscCall(VecDestroy(&u));
+  PetscCall(FlucaFDDestroy(&sys));
+  PetscCall(FlucaFDDestroy(&rows));
+  PetscCall(FlucaFDDestroy(&mg));
+  PetscCall(FlucaFDDestroy(&ghost));
+  PetscCall(FlucaFDDestroy(&ident));
+  PetscCall(FlucaFDDestroy(&lap));
+  for (i = 0; i < 2; ++i) PetscCall(FlucaFDDestroy(&d2[i]));
+  PetscCall(IBBodyDestroy(&body));
+  PetscCall(MeshDestroy(&mesh));
+  PetscCall(DMDestroy(&dm));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 static PetscErrorCode TestGhostInComposition_Private(void)
 {
   DM             dm;
@@ -558,7 +657,7 @@ static PetscErrorCode TestNested_Private(void)
 int main(int argc, char **argv)
 {
   char      test_case[64] = "extension";
-  PetscBool is[7];
+  PetscBool is[8];
 
   PetscFunctionBeginUser;
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
@@ -570,6 +669,7 @@ int main(int argc, char **argv)
   PetscCall(PetscStrcmp(test_case, "nested", &is[4]));
   PetscCall(PetscStrcmp(test_case, "ghost_in_composition", &is[5]));
   PetscCall(PetscStrcmp(test_case, "matrix_vs_apply_rotating", &is[6]));
+  PetscCall(PetscStrcmp(test_case, "linear_walls", &is[7]));
   if (is[0]) PetscCall(TestExtension_Private());
   else if (is[1]) PetscCall(TestSystemRows_Private());
   else if (is[2]) PetscCall(TestMatrixVsApply_Private(PETSC_FALSE));
@@ -577,6 +677,7 @@ int main(int argc, char **argv)
   else if (is[3]) PetscCall(TestBCPerType_Private());
   else if (is[4]) PetscCall(TestNested_Private());
   else if (is[5]) PetscCall(TestGhostInComposition_Private());
+  else if (is[7]) PetscCall(TestLinearWalls_Private());
   else SETERRQ(PETSC_COMM_WORLD, PETSC_ERR_ARG_WRONG, "Unknown -test_case %s", test_case);
   PetscCall(FlucaFinalize());
   return 0;
@@ -624,5 +725,10 @@ int main(int argc, char **argv)
     suffix: ghost_in_composition
     nsize: 1
     args: -test_case ghost_in_composition
+
+  test:
+    suffix: linear_walls
+    nsize: 1
+    args: -test_case linear_walls
 
 TEST*/

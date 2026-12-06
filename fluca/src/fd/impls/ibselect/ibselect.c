@@ -51,8 +51,16 @@ static PetscErrorCode FlucaFDGetStencilRaw_IBSelect(FlucaFD fd, PetscInt i, Pets
 
   PetscFunctionBegin;
   PetscCall(MeshGetIBPointType(fd->mesh, fd->output_loc, i, j, k, &type)); /* FLUID everywhere when the Mesh has no bodies */
-  if (sel->operand[type]) PetscCall(FlucaFDGetStencilRaw(sel->operand[type], i, j, k, pattern, npoints, points));
-  else *npoints = 0;
+  if (sel->operand[type]) {
+    FlucaFD op = sel->operand[type];
+    const FlucaFDBoundaryCondition(*bcs)[2 * FLUCAFD_MAX_DIM];
+
+    PetscCall(FlucaFDGetStencilRaw(op, i, j, k, pattern, npoints, points));
+    /* Close the domain walls here, with the operand's own terms and conditions. The select's term list merges all its
+       operands, and closing with it would take the lowest order among them (an identity's), not this operand's */
+    PetscCall(FlucaFDGetBoundaryConditions_Internal(op, i, j, k, &bcs));
+    PetscCall(FlucaFDRemoveOffGridPoints_Internal(op, bcs, pattern, npoints, points));
+  } else *npoints = 0;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
