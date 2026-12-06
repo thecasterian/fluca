@@ -301,6 +301,7 @@ The limits of the method are:
 - **Corners.** The quadratic fit of a sampled signed distance cannot follow the kink at a sharp corner, so for bodies with corners (polylines, triangulations, STL) the wall is placed to about one cell near a corner, whether by the fit or by the fallback above. Corners are effectively rounded.
 
 ### Coupling with the Navier-Stokes Solver
+- **Narrow gaps.** Two bodies about 2 cells apart or closer leave too few FLUID cells between them: the fit-node search can find fewer than 9 (2D) or 20 (3D) nodes, and set-up fails with an error. Refining the grid across the gap removes the failure; for example, the two-body set-up in `tests/mesh/ex1.c` fails at 16x16 and passes at 16x24.
 
 The classification, the records, and the operators above are in place, but the NS solver does not use them yet. The planned coupling, not yet implemented, rests on two consequences of the ghost rows.
 
