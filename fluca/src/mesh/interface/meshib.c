@@ -1,6 +1,6 @@
 #include <fluca/private/meshimpl.h>
 
-const char *MeshIBPointTypes[] = {"FLUID", "FORCING", "SOLID", "MeshIBPointType", "MESH_IB_", NULL};
+const char *MeshIBPointTypes[] = {"FLUID", "GHOST", "SOLID", "MeshIBPointType", "MESH_IB_", NULL};
 
 static PetscErrorCode MeshIBFindLocation_Private(Mesh mesh, DMStagStencilLocation loc, const MeshIBLocation **l)
 {
@@ -37,35 +37,73 @@ PetscErrorCode MeshIBIsOnGrid_Internal(Mesh mesh, DMStagStencilLocation loc, Pet
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* SOLID if phi < 0; FORCING if not solid and an on-grid star neighbour inside the ghosted range is solid */
-PetscErrorCode MeshIBClassify_Internal(Mesh mesh, const MeshIBLocation *l, PetscInt i, PetscInt j, PetscInt k, MeshIBPointType *type)
+/* Whether phi < 0 at an on-grid point inside the ghosted range; *in is false for points off a non-periodic domain or
+   outside the ghosted range, which are not examined (see MeshGetIBPointType) */
+static PetscErrorCode MeshIBIsInside_Private(Mesh mesh, const MeshIBLocation *l, const PetscInt q[], PetscBool *in, PetscBool *inside)
 {
   const MeshIB *ib = &mesh->ib;
-  PetscInt      p[3], q[3], d, s, idx;
+  PetscInt      d, idx;
   PetscBool     on;
 
   PetscFunctionBegin;
-  PetscCall(MeshIBGetLocalIndex_Internal(mesh, l, i, j, k, &idx));
-  if (PetscRealPart(ib->arr_phi[idx]) < 0.) {
+  *in     = PETSC_FALSE;
+  *inside = PETSC_FALSE;
+  for (d = 0; d < mesh->dim; ++d) {
+    PetscCall(MeshIBIsOnGrid_Internal(mesh, l->loc, d, q[d], &on));
+    if (!on || q[d] < ib->gx[d] || q[d] >= ib->gx[d] + ib->gn[d]) PetscFunctionReturn(PETSC_SUCCESS);
+  }
+  PetscCall(MeshIBGetLocalIndex_Internal(mesh, l, q[0], q[1], q[2], &idx));
+  *in     = PETSC_TRUE;
+  *inside = (PetscBool)(PetscRealPart(ib->arr_phi[idx]) < 0.);
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Elements: FLUID if phi >= 0, GHOST if phi < 0 with a FLUID star neighbour, otherwise SOLID.
+   Faces: FLUID if an adjacent element is FLUID, otherwise SOLID; a domain-boundary face has one adjacent element. */
+PetscErrorCode MeshIBClassify_Internal(Mesh mesh, const MeshIBLocation *l, PetscInt i, PetscInt j, PetscInt k, MeshIBPointType *type)
+{
+  const MeshIB         *ib   = &mesh->ib;
+  const MeshIBLocation *elem = &ib->locs[0]; /* the element location comes first */
+  PetscInt              p[3], q[3], d, s, idx;
+  PetscBool             in, inside;
+
+  PetscFunctionBegin;
+  p[0] = i;
+  p[1] = j;
+  p[2] = k;
+  if (l->loc != DMSTAG_ELEMENT) {
+    for (d = 0; d < mesh->dim; ++d)
+      if (MeshIBIsFaceInDir_Private(l->loc, d)) break;
+    PetscCheck(d < mesh->dim, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Location %s is not a face of a %" PetscInt_FMT "D mesh", DMStagStencilLocations[l->loc], mesh->dim);
     *type = MESH_IB_SOLID;
+    for (s = -1; s <= 0; ++s) {
+      q[0] = p[0];
+      q[1] = p[1];
+      q[2] = p[2];
+      q[d] += s;
+      PetscCall(MeshIBIsInside_Private(mesh, elem, q, &in, &inside));
+      if (in && !inside) {
+        *type = MESH_IB_FLUID;
+        break;
+      }
+    }
     PetscFunctionReturn(PETSC_SUCCESS);
   }
-  *type = MESH_IB_FLUID;
-  p[0]  = i;
-  p[1]  = j;
-  p[2]  = k;
+  PetscCall(MeshIBGetLocalIndex_Internal(mesh, l, i, j, k, &idx));
+  if (PetscRealPart(ib->arr_phi[idx]) >= 0.) {
+    *type = MESH_IB_FLUID;
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+  *type = MESH_IB_SOLID;
   for (d = 0; d < mesh->dim; ++d) {
     for (s = -1; s <= 1; s += 2) {
       q[0] = p[0];
       q[1] = p[1];
       q[2] = p[2];
       q[d] += s;
-      PetscCall(MeshIBIsOnGrid_Internal(mesh, l->loc, d, q[d], &on));
-      /* Neighbours outside the ghosted range are not examined (see MeshGetIBPointType) */
-      if (!on || q[d] < ib->gx[d] || q[d] >= ib->gx[d] + ib->gn[d]) continue;
-      PetscCall(MeshIBGetLocalIndex_Internal(mesh, l, q[0], q[1], q[2], &idx));
-      if (PetscRealPart(ib->arr_phi[idx]) < 0.) {
-        *type = MESH_IB_FORCING;
+      PetscCall(MeshIBIsInside_Private(mesh, l, q, &in, &inside));
+      if (in && !inside) {
+        *type = MESH_IB_GHOST;
         PetscFunctionReturn(PETSC_SUCCESS);
       }
     }
@@ -126,7 +164,8 @@ PetscErrorCode MeshGetIBLevelSet(Mesh mesh, Vec *phi)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Exact for owned points. At ghost points whose star neighbour lies outside the local ghosted range, that neighbour is not examined, so a FORCING point may be reported as FLUID. */
+/* Exact for points within MESH_IB_GATHER_WIDTH - 1 of the owned range. Farther out, a neighbour outside the local ghosted
+   range is not examined, so a GHOST element may be reported as SOLID and a FLUID face as SOLID. */
 PetscErrorCode MeshGetIBPointType(Mesh mesh, DMStagStencilLocation loc, PetscInt i, PetscInt j, PetscInt k, MeshIBPointType *type)
 {
   const MeshIBLocation *l;
@@ -166,6 +205,8 @@ PetscErrorCode MeshIBGetBodyId_Internal(Mesh mesh, DMStagStencilLocation loc, Pe
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* Any point within MESH_IB_GATHER_WIDTH of the owned range; periodic directions give coordinates shifted by whole
+   periods, non-periodic ones extend by the edge spacing beyond the domain */
 PetscErrorCode MeshIBGetPointCoordinate_Internal(Mesh mesh, DMStagStencilLocation loc, PetscInt i, PetscInt j, PetscInt k, PetscReal x[])
 {
   const MeshIB *ib = &mesh->ib;
@@ -181,21 +222,42 @@ PetscErrorCode MeshIBGetPointCoordinate_Internal(Mesh mesh, DMStagStencilLocatio
       continue;
     }
     PetscCheck(ib->gx[d] <= p[d] && p[d] < ib->gx[d] + ib->gn[d], PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Point (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") is outside the local ghosted range", i, j, k);
-    x[d] = PetscRealPart(ib->arr_coord[d][p[d]][MeshIBIsFaceInDir_Private(loc, d) ? ib->slot_coord_prev : ib->slot_coord_elem]);
+    x[d] = ib->coord[d][MeshIBIsFaceInDir_Private(loc, d) ? 1 : 0][p[d] - ib->gx[d]];
   }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-PetscErrorCode MeshIBGetForcingPoint_Internal(Mesh mesh, DMStagStencilLocation loc, PetscInt i, PetscInt j, PetscInt k, const MeshIBForcingPoint **fp)
+/* The record of an owned ghost cell, NULL for any other point */
+PetscErrorCode MeshIBGetGhost_Internal(Mesh mesh, PetscInt i, PetscInt j, PetscInt k, const MeshIBGhost **g)
 {
-  const MeshIBLocation *l;
-  PetscInt              idx, r;
+  const MeshIB *ib = &mesh->ib;
+  PetscInt      p[3], d, idx, r;
 
   PetscFunctionBegin;
-  PetscCall(MeshIBFindLocation_Private(mesh, loc, &l));
-  PetscCall(MeshIBGetLocalIndex_Internal(mesh, l, i, j, k, &idx));
-  PetscCall(PetscHMapIGet(l->forcing_map, idx, &r));
-  *fp = r >= 0 ? &l->forcing[r] : NULL;
+  *g = NULL;
+  if (!ib->nbodies || !ib->ghost_map) PetscFunctionReturn(PETSC_SUCCESS);
+  p[0] = i;
+  p[1] = j;
+  p[2] = k;
+  for (d = 0; d < 3; ++d)
+    if (p[d] < ib->gx[d] || p[d] >= ib->gx[d] + ib->gn[d]) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(MeshIBGetLocalIndex_Internal(mesh, &ib->locs[0], i, j, k, &idx));
+  PetscCall(PetscHMapIGet(ib->ghost_map, idx, &r));
+  if (r >= 0) *g = &ib->ghosts[r];
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode MeshIBGetNumGhosts_Internal(Mesh mesh, PetscInt *n)
+{
+  PetscFunctionBegin;
+  *n = mesh->ib.nghost;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode MeshIBGetGhosts_Internal(Mesh mesh, const MeshIBGhost **ghosts)
+{
+  PetscFunctionBegin;
+  *ghosts = mesh->ib.ghosts;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -214,11 +276,12 @@ PetscErrorCode MeshIBDestroy_Internal(Mesh mesh)
 
   PetscFunctionBegin;
   if (ib->arr_phi) PetscCall(VecRestoreArrayRead(ib->phi_local, &ib->arr_phi));
-  if (ib->arr_coord[0]) PetscCall(DMStagRestoreProductCoordinateArraysRead(mesh->dm, &ib->arr_coord[0], &ib->arr_coord[1], &ib->arr_coord[2]));
-  for (n = 0; n < ib->nloc; ++n) {
-    PetscCall(PetscFree(ib->locs[n].forcing));
-    PetscCall(PetscHMapIDestroy(&ib->locs[n].forcing_map));
+  for (n = 0; n < MESH_MAX_DIM; ++n) {
+    PetscCall(PetscFree(ib->coord[n][0]));
+    PetscCall(PetscFree(ib->coord[n][1]));
   }
+  PetscCall(PetscFree(ib->ghosts));
+  PetscCall(PetscHMapIDestroy(&ib->ghost_map));
   PetscCall(PetscFree(ib->body_id));
   PetscCall(VecDestroy(&ib->phi_global));
   PetscCall(VecDestroy(&ib->phi_local));

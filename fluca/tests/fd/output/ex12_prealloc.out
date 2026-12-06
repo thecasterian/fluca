@@ -1,1 +1,2 @@
-Forcing row (2, 4) fits the DMStag preallocation; nonzeros: 3
+nonzeros: pattern 1357, operator 1357
+pattern equals operator: yes

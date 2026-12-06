@@ -161,7 +161,7 @@ For a two-dimensional Cartesian grid, the discrete divergence of velocity at cel
 
 ## Immersed Boundary Method
 
-Fluca represents solid bodies on the Cartesian grid by the immersed boundary (IB) method: the grid does not conform to the body, and the no-slip condition on the body surface is imposed by modifying the discrete equations at grid points next to it. Fluca uses _direct forcing by row replacement along grid lines_ [6, 7, 8]. At each grid point next to the wall, the momentum equation is replaced by an interpolation equation that makes the velocity there consistent with the prescribed wall velocity. Inside the body, the momentum equation is replaced by the identity $u = u_\text{body}$. Each interpolation uses only points along one grid line through the forcing point, so every replaced row fits the star stencil of the underlying DMStag: the IB adds no unknowns and no nonzeros to the Jacobian.
+Fluca represents solid bodies on the Cartesian grid by the immersed boundary (IB) method: the grid does not conform to the body. Fluca uses a _ghost-cell_ method. Cells inside the body next to the fluid, the ghost cells, keep their unknowns, and their equations are replaced by a relation that extends the flow smoothly into the body while satisfying the wall condition (the body velocity for velocity, a Neumann condition for pressure). Fluid cells keep their ordinary equations and read ghost values as ordinary unknowns, so every existing operator is unchanged. Cells deep inside the body are solid and carry no flow equation.
 
 The method proceeds in three stages, each owned by a different object:
 
@@ -174,18 +174,19 @@ flowchart LR
     end
     subgraph Mesh["Mesh (MeshSetUp)"]
         MIN["φ = min_b φ_b<br/>body id = argmin"]
-        CLS["classify points<br/>FLUID / FORCING / SOLID"]
-        REC["forcing records<br/>cuts θ, x_ib, normal n"]
+        CLS["classify points<br/>FLUID / GHOST / SOLID"]
+        REC["ghost records<br/>wall point x_w, normal n,<br/>image point x_I, fit nodes"]
     end
     subgraph FD["FlucaFD: rows"]
-        F["IBFORCING<br/>interpolation and identity rows"]
-        M["IBMASK<br/>drops operand rows at<br/>FORCING / SOLID points"]
+        G["IBGHOST<br/>extension weights"]
+        S["IBSELECT<br/>operator per point type"]
     end
     LS --> MIN
     SF --> MIN
     PS --> MIN
-    MIN --> CLS --> REC --> F
-    CLS --> M
+    MIN --> CLS --> REC --> G
+    CLS --> S
+    G --> S
 ```
 
 ### Level-Set Representation
@@ -198,113 +199,138 @@ The level sets are sampled at every classified grid location: the cell centers a
 \phi = \min_b \phi_b, \qquad \text{body}(\mathbf{x}) = \arg\min_b \phi_b(\mathbf{x}),
 ```
 
-and after setup Fluca uses only $\phi$ and the body index; the original geometry is released. Because of this, the sampled $\phi$ is a complete description of the geometry as seen by the solver: `MeshView` stores it with the grid, and `MeshLoad` restores it as _presampled_ bodies, which carry only a wall velocity.
+and after setup Fluca uses only $\phi$ and the body index; the original geometry is released. Because of this, the sampled $\phi$ is a complete description of the geometry as seen by the solver: `MeshView` stores it with the grid, and `MeshLoad` restores it as _presampled_ bodies, which carry only a wall velocity. A restarted run therefore rebuilds the same ghost records as the original run.
 
 ### Point Classification
 
-Each grid point is classified from the signs of $\phi$ at the point itself and at its star neighbours (the points $\pm 1$ along each coordinate direction at the same location):
+Cell centers are classified from the sign of $\phi$ at the cell and at its star neighbours (the cells $\pm 1$ along each coordinate direction):
 
-| Type | Condition | Equation at the point |
-|------|-----------|-----------------------|
-| SOLID | $\phi < 0$ | $u = u_\text{body}$ |
-| FORCING | $\phi \ge 0$ and at least one star neighbour has $\phi < 0$ | interpolation along the cut grid lines |
-| FLUID | otherwise | the momentum equation, unchanged |
+| Type | Condition | Equation at the cell |
+|------|-----------|----------------------|
+| FLUID | $\phi \ge 0$ | the ordinary equation, unchanged |
+| GHOST | $\phi < 0$ and at least one star neighbour is FLUID | the ghost relation (below) |
+| SOLID | $\phi < 0$ and no star neighbour is FLUID | $u = u_\text{body}$ for velocity |
 
-Neighbours outside a non-periodic domain are ignored, since the domain boundary condition already applies there. Neighbours across a periodic boundary are taken from the periodic image, so classification does not depend on the domain decomposition.
+There is one layer of ghosts. Neighbours outside a non-periodic domain are ignored, since the domain boundary condition already applies there. Neighbours across a periodic boundary are taken from the periodic image, so classification does not depend on the domain decomposition.
 
-<p align="center"><img src="images/ib-classification.svg" alt="FLUID, FORCING, and SOLID cell centers around a circular body, with the grid-line cuts of each forcing point" width="760"/></p>
+<p align="center"><img src="images/ib-classification.svg" alt="FLUID, GHOST, and SOLID cell centers around a circular body, with the five-point stencil of a FLUID cell next to the wall reaching a ghost" width="760"/></p>
 
-### Wall Crossings
+Faces are classified from their two adjacent cells, not from the level set at the face: a face with at least one FLUID adjacent cell is FLUID, because its normal velocity $U$ feeds a fluid continuity row; otherwise it is SOLID. A face on a non-periodic domain boundary takes the type of its one cell. Faces are never GHOST. The face velocity next to the wall is the ordinary Rhie-Chow interpolation (11) evaluated over the ghost values.
 
-For a forcing point $f$ and a solid star neighbour $n = f + s\,\mathbf{e}_d$ ($s = \pm 1$), the wall crosses the grid line between them. Fluca locates the crossing by the linear root of $\phi$:
+### Wall Point and Normal
 
-```math
-\theta = \frac{\phi_f}{\phi_f - \phi_n} \in [0, 1), \qquad \mathbf{x}_\text{ib} = \mathbf{x}_f + \theta\,(\mathbf{x}_n - \mathbf{x}_f).
-```
+Each ghost cell $g$ gets a record built once at `MeshSetUp`:
 
-The crossing records the direction $d$, the side $s$, the fraction $\theta$, the body that owns $n$, and the point $\mathbf{x}_\text{ib}$ where the wall velocity is evaluated. The unit normal at the forcing point is computed from central differences of $\phi$ (one-sided at the domain edge). If $|\nabla\phi|$ vanishes, the normal falls back to the normalized sum of the cut directions, pointing into the fluid.
+- the wall point $\mathbf{x}_w$, a point on the zero level set approximately at the foot of the normal from the ghost center $\mathbf{x}_g$;
+- the unit normal $\mathbf{n}$ at $\mathbf{x}_w$, pointing into the fluid;
+- the image point $\mathbf{x}_I = 2\mathbf{x}_w - \mathbf{x}_g$, approximately the mirror image of the ghost center;
+- the fit nodes, a list of FLUID cells that may be owned by other ranks.
 
-The linear root locates a straight wall exactly and a smooth curved wall to $O(h^2)$. Sharp corners are rounded within about one cell.
-
-### Interpolation along a Grid Line
-
-Along the cut direction $d$, the velocity at $f$ is interpolated from the wall value at the crossing and from the fluid nodes on the other side of $f$, as shown in the figure below.
-
-<p align="center"><img src="images/ib-interpolation.svg" alt="One grid line through a forcing point: the level set locates the wall crossing, and a quadratic through the wall value and two fluid nodes gives the velocity at the forcing point" width="760"/></p>
-
-Let $\delta = \theta h_s$ be the distance from $f$ to the crossing, $h_1$ the distance from $f$ to $f - s$, and $h_2$ the distance from $f - s$ to $f - 2s$. The Lagrange interpolant through these nodes, evaluated at $\mathbf{x}_f$, gives
+$\mathbf{x}_w$ and $\mathbf{n}$ come from the sampled $\phi$ rather than from the body function, since presampled bodies cannot be evaluated off the grid. Around the ghost, a full quadratic $\hat\phi$ is fitted by least squares to the sampled $\phi$ at every cell center and face center within one index of the ghost. Newton's method from $\mathbf{x}_g$ projects onto the zero set of $\hat\phi$,
 
 ```math
-\tilde{I}_d = a_\text{ib}\, u_\text{body}(\mathbf{x}_\text{ib}, t) + a_1\, u_{f-s} + a_2\, u_{f-2s}.
+\mathbf{x} \leftarrow \mathbf{x} - \frac{\hat\phi(\mathbf{x})}{|\nabla\hat\phi(\mathbf{x})|^2} \nabla\hat\phi(\mathbf{x}),
 ```
 
-With second-order (quadratic) interpolation, the default, the weights are
+and the normal is $\mathbf{n} = \nabla\hat\phi / |\nabla\hat\phi|$ at the root. For a smooth wall the quadratic locates it to $O(h^3)$.
+
+If the fit is singular, Newton does not converge in 20 iterations, or the root lies farther than $1.5\,h_d$ from the ghost along any axis $d$ ($h_d$ being the width of the ghost cell along $d$, so anisotropic cells are judged per axis), the record falls back to the linear root of $\phi$ along the grid edge from the ghost to its nearest FLUID star neighbour, with the normal from central differences of $\phi$ (or the sum of the fluid directions where those vanish). It is the rarer path: the kinked quadratic fit of a body with corners still places the wall to about one cell near a corner and usually takes the Newton path, and the fallback handles the ghosts the fit cannot place. It is accurate to about one cell.
+
+### Image Point and Fit Nodes
+
+The fit nodes of a ghost are the FLUID cell centers nearest to $\mathbf{x}_I$ among the $5 \times 5$ (2D) or $5 \times 5 \times 5$ (3D) block of cells centered on the cell that contains $\mathbf{x}_I$, nearest first with ties broken by grid index. At most 12 nodes are kept in 2D and 30 in 3D. Set-up fails if fewer than 9 (2D) or 20 (3D) are found, since the full quadratic has 6 (2D) or 10 (3D) terms and the wall condition is one more constraint. An image point that falls outside a non-periodic domain is clamped to the nearest in-domain cell.
+
+<p align="center"><img src="images/ib-ghost-record.svg" alt="One ghost record: the ghost center, its wall point and normal, the image point, the 5 x 5 search block around the cell that contains the image point, and the 12 fit nodes nearest the image point" width="760"/></p>
+
+### Constrained Least-Squares Weights
+
+Let $\mathbf{m}(\mathbf{y})$ be the monomials of the full quadratic ($1$, $y_d$, $y_d y_e$ for $d \le e$), evaluated at the scaled coordinate $\mathbf{y} = (\mathbf{x} - \mathbf{x}_I)/h$, with $h$ the smallest cell width of the ghost. A quadratic $q(\mathbf{x}) = \mathbf{a}^T \mathbf{m}(\mathbf{y})$ is fitted to the values $u_k$ at the $K$ fit nodes by least squares, with the wall condition imposed exactly:
 
 ```math
-a_\text{ib} = \frac{h_1 (h_1 + h_2)}{(\delta + h_1)(\delta + h_1 + h_2)}, \qquad
-a_1 = \frac{\delta\,(h_1 + h_2)}{(\delta + h_1)\, h_2}, \qquad
-a_2 = -\frac{\delta\, h_1}{(\delta + h_1 + h_2)\, h_2}.
+\min_{\mathbf{a}} \sum_k \left( \mathbf{a}^T \mathbf{m}_k - u_k \right)^2 \quad \text{subject to} \quad \mathbf{c}^T \mathbf{a} = g.
 ```
 
-With first-order (linear) interpolation, only the crossing and $f - s$ are used:
+For a Dirichlet condition $q(\mathbf{x}_w) = g$, the constraint row is $\mathbf{c} = \mathbf{m}(\mathbf{y}_w)$ and $g$ is the body velocity at $\mathbf{x}_w$. For a Neumann condition $\mathbf{n} \cdot \nabla q(\mathbf{x}_w) = g$ it is $\mathbf{c} = \mathbf{n} \cdot \nabla_\mathbf{x} \mathbf{m}(\mathbf{y}_w)$. With $\boldsymbol\Phi$ the matrix whose rows are $\mathbf{m}_k^T$, the ghost value is $q$ evaluated at the ghost center. It follows from the KKT system
 
 ```math
-a_\text{ib} = \frac{h_1}{\delta + h_1}, \qquad a_1 = \frac{\delta}{\delta + h_1}, \qquad a_2 = 0.
+\begin{bmatrix} \boldsymbol\Phi^T \boldsymbol\Phi & \mathbf{c} \\ \mathbf{c}^T & 0 \end{bmatrix} \begin{bmatrix} \mathbf{z} \\ \mu \end{bmatrix} = \begin{bmatrix} \mathbf{m}(\mathbf{y}_g) \\ 0 \end{bmatrix}, \qquad
+w_k = (\boldsymbol\Phi \mathbf{z})_k, \quad w_b = \mu,
 ```
 
-Because $f$ lies between the crossing and $f - s$, both are interpolations rather than extrapolations. The weights stay bounded as $\theta \to 0$ and reduce to $a_\text{ib} = 1$ when the wall passes through $f$. Unlike ghost-cell methods, the scheme needs no special treatment for small $\theta$.
-
-A node is usable if it lies on the grid and is not SOLID. Quadratic interpolation falls back to linear for a direction where $f - 2s$ is not usable. A direction where $f - s$ is not usable is dropped, which includes a point that is cut on both sides along $d$. The order is selected with `-flucafd_ib_interpolation_order <1|2>`.
-
-### Blending over Cut Directions
-
-A forcing point can be cut along several directions, for example at a convex corner of the grid-line staircase. Fluca blends the one-dimensional interpolations of all usable directions, weighted by the squared components of the wall normal:
+as
 
 ```math
-u_f = \sum_d w_d\, \tilde{I}_d, \qquad w_d = \frac{n_d^2}{\sum_{d'} n_{d'}^2},
+u_g = \sum_k w_k\, u_k + w_b\, g. \tag{IB1}
 ```
 
-where the sum runs over the usable directions. Directions nearly parallel to the wall therefore contribute little. If $\sum n_d^2$ is negligible, equal weights are used.
+The weights depend only on geometry, so they are computed once at set-up. The system is solved by Gaussian elimination with partial pivoting; $\boldsymbol\Phi^T\boldsymbol\Phi$ alone can be singular when the nodes lie on two grid lines, for example in a narrow gap between bodies, while the constrained system is still well posed. Set-up fails if a pivot falls below $10^{-12}$ times the largest entry.
 
-<p align="center"><img src="images/ib-blending.svg" alt="A forcing point cut along x and y; the wall normal sets the blend weights of the two one-dimensional interpolations" width="760"/></p>
+The quadratic evaluated directly at $\mathbf{x}_g$ is $O(h^3)$ accurate in value, whereas the classical mirror formula $2g - q(\mathbf{x}_I)$ is $O(h^2)$; the image point only centers the fit nodes. Every ghost relation uses FLUID unknowns and the wall datum $g$ only, never another ghost, so the extension is an explicit sparse linear map.
 
-If no direction is usable, for example when the only cut has its fluid side outside the domain, setup fails with the message that the grid is too coarse at the immersed boundary.
+### Extension and System Rows
 
-### Discrete Equations at IB Points
+Let $\mathbf{E}$ be the extension operator. Applied to a field $\mathbf{u}$ it returns $u$ unchanged at FLUID cells, the value (IB1) at GHOST cells, and the body velocity at SOLID cells (velocity). Splitting off the wall datum,
 
-Let $\mathbf{P}_F$ be the diagonal matrix that selects FLUID rows, and let $\mathbf{B}$ be the matrix of IB rows: at a SOLID point $s$ its row is $u_s$, and at a FORCING point $f$ it is $u_f - \sum_d w_d (a_1 u_{f-s} + a_2 u_{f-2s})$. The wall values are known, so they go to the right-hand side as $\mathbf{b}_\text{ib}(t)$. A momentum equation $\mathbf{A}\mathbf{u} = \mathbf{r}$ then becomes
+```math
+\mathbf{E}\mathbf{u} = \mathbf{E}_\text{lin}\mathbf{u} + \mathbf{E}_b\, g,
+```
+
+where $\mathbf{E}_\text{lin}$ is the assembled sparse matrix (identity on FLUID rows, the weights $w_k$ on GHOST rows) and $\mathbf{E}_b g$ carries the wall data, which may depend on time (for example a rotating cylinder). Applying the operator includes $\mathbf{E}_b g$, which is what initial conditions and right-hand sides need; the assembled matrix is $\mathbf{E}_\text{lin}$, which is what the preconditioner and the Rhie-Chow construction below need.
+
+In the system, a ghost row keeps its unknown and reads
+
+```math
+u_g - \sum_k w_k\, u_k = w_b\, g,
+```
+
+so every ghost row has zero residual on $\mathbf{E}\mathbf{u}$ of any field. With $\mathbf{P}_F$ selecting FLUID rows, $\mathbf{L}$ an ordinary operator and $\mathbf{B}$ the matrix of ghost and solid rows, a momentum equation $\mathbf{A}\mathbf{u} = \mathbf{r}$ becomes
 
 ```math
 \left[\mathbf{P}_F \mathbf{A} + \mathbf{B}\right] \mathbf{u} = \mathbf{P}_F \mathbf{r} + \mathbf{b}_\text{ib}(t).
 ```
 
-These two pieces are the FlucaFD operator types `IBMASK` and `IBFORCING`. `IBMASK` wraps any operator and keeps its rows at FLUID points only ($\mathbf{P}_F \mathbf{A}$). `IBFORCING` produces $\mathbf{B}$, with the wall values as stencil entries that are evaluated at apply time, so a wall velocity $u_\text{body}(\mathbf{x}, t)$ may vary in time (for example a rotating cylinder). Masking the sum of all momentum terms and adding `IBFORCING` once guarantees that every IB row appears exactly once, however many operators contribute to the momentum equation:
+In FlucaFD these are two operator types. `IBGHOST` produces the weights of (IB1) with the wall datum as a stencil entry that is evaluated when the operator is applied and skipped when it is assembled. `IBSELECT` chooses an operand per point type (FLUID, GHOST, SOLID), so the velocity system rows are `IBSELECT(L, I - IBGHOST, I - IBGHOST)` (at a SOLID cell the row is $u = u_\text{body}$), and the extension is `IBSELECT(I, IBGHOST, IBGHOST)`. An `IBGHOST` operand has rows only at the owned ghost cells of the Mesh (the Dirichlet one also has rows at SOLID cells, the Neumann one does not), so it can be the outermost operator, a summand or an `IBSELECT` operand, and set-up rejects any composition with an `IBGHOST` operand (form such products as matrices instead).
 
-```mermaid
-flowchart LR
-    T1["time derivative"] --> S(("Σ"))
-    T2["convection"] --> S
-    T3["diffusion"] --> S
-    T4["pressure gradient"] --> S
-    S --> MK["IBMASK<br/>keep FLUID rows"]
-    MK --> J(("+"))
-    IBF["IBFORCING<br/>FORCING: interpolation row<br/>SOLID: identity row"] --> J
-    J --> R["momentum rows of J"]
-```
+Pressure uses a Neumann condition, with $g$ a function of position and time that defaults to zero ($\partial p/\partial n = 0$). Choosing the pressure wall condition, in particular a value derived from the normal momentum equation, is part of the coupling below.
 
-The scheme has the following known limitations:
+### Parallel Gather and Limits
 
-- A body thinner than the grid spacing that crosses no grid segment is not seen.
-- An operator whose stencil is wider than one cell (a TVD upwind scheme reaching $i-2$) can read a SOLID point from a FLUID row. That point then holds $u_\text{body}$, as in classical direct forcing, and accuracy there is reduced to first order.
+A fit reaches up to 5 cells from its ghost, diagonals included, past the width-2 star halo of the user's DMStag. Mesh keeps the sampled $\phi$ on a box-stencil DMStag of width 5 (the gather width), and `FlucaFDApply` and `FlucaFDGetOperator` read the input vector of an `IBGHOST` operator through a DMStag with the same global layout and a box stencil of width 5. Users keep their star-stencil DMs of width 2. The width-5 halo exchange costs more data than the width-2 one, so only operators that carry `IBGHOST` use it.
+
+The limits of the method are:
+
+- **Cells per rank.** Every rank must own at least 5 cells in every used direction, because a DMStag box stencil requires it. The limit applies on one rank too, so a grid smaller than 5 cells in a direction is rejected.
+- **Near a domain wall.** A body within about 2 cells of a non-periodic domain wall may fail set-up: the fit-node search can find 8 candidates where 9 are needed in 2D. Bodies farther from the wall are unaffected: the Schäfer-Turek cylinder sits about 1.5 diameters (0.15 m with $D = 0.1$ m) from the walls, which is at least 7 cells even at $h = D/5$.
+- **Narrow gaps.** Two bodies about 2 cells apart or closer leave too few FLUID cells between them: the fit-node search can find fewer than 9 (2D) or 20 (3D) nodes, and set-up fails with an error. Refining the grid across the gap removes the failure; for example, the two-body set-up in `tests/mesh/ex1.c` fails at 16x16 and passes at 16x24.
+- **Thin bodies.** A ghost is _thin_ when both star neighbours along an axis $a$ are FLUID and either $|n_a| > 0.5$ or the normal is degenerate. Such a cell is a ghost for fluid on two opposite sides, which the one-sided extension cannot represent, and set-up fails with an error. A convex cusp of a curved body has $|n_a| \le h/R$ for a body of radius $R$, so bodies of radius two cells or more pass. A plate thinner than two cells and more oblique than about 60 degrees to the axes is not detected.
+- **Corners.** The quadratic fit of a sampled signed distance cannot follow the kink at a sharp corner, so for bodies with corners (polylines, triangulations, STL) the wall is placed to about one cell near a corner, whether by the fit or by the fallback above. Corners are effectively rounded.
 
 ### Coupling with the Navier-Stokes Solver
 
-The IB classification, the forcing records, and the IB operators are in place, but the NS solver does not use them yet. Coupling them into the system (12) also requires choosing:
+The classification, the records, and the operators above are in place, but the NS solver does not use them yet. The planned coupling, not yet implemented, rests on two consequences of the ghost rows.
 
-- the pressure and continuity equations at SOLID and FORCING cells;
-- the face-normal velocity $U$ and the Rhie-Chow correction (11) on faces next to the body;
-- a mass-source correction for cells cut by the wall [7];
+A ghost row has no pressure gradient, so an approximate inverse $\tilde{\mathbf{A}}^{-1}$ that is diagonal on ghost rows would give the ghost cells no pressure correction. The preconditioner will instead approximate $\mathbf{A}$ on FLUID rows only and extend to the ghosts exactly,
+
+```math
+\tilde{\mathbf{A}}^{-1} = \mathbf{E}\, \tilde{\mathbf{A}}_f^{-1},
+```
+
+with $\mathbf{E}$ the assembled extension.
+
+In the Rhie-Chow correction (11), the central gradient $\mathbf{G}_c p'$ is read at ghost cells next to a cut face. The interpolation corrects $\hat{u} = u + (\Delta t/\rho)\,\mathbf{G}_c p'$, and at a ghost $u$ is the extension of the fluid velocity, so the consistent ghost value of $\mathbf{G}_c p'$ is the extension of the fluid one, with a zero wall value because $p'$ is an increment. This gives
+
+```math
+-\mathbf{R} = (-\mathbf{T})\, \mathbf{E}_{v,\text{lin}}\, \mathbf{G}_c + \mathbf{G}^\text{st},
+```
+
+with $\mathbf{E}_{v,\text{lin}}$ the linear part of the velocity extension. This is a derivation, not yet tested. The coupling also needs:
+
+- the pressure wall condition and its split into the part known from $q$ and the $p'$ part;
+- identity rows for SOLID faces, and a pressure null space over the non-solid cells;
+- measurement of the odd-even pressure mode near the wall;
 - the evaluation of body forces and torques.
+
+The ghost values extend the flow smoothly, so the continuity residual of a cut cell for the exact flow is the truncation error of the extension. A mass leak through the wall of that order is accepted; exact cut-cell conservation is not part of the method.
 
 ## Segregated Solvers
 
@@ -530,6 +556,3 @@ The continuity equation remains unperturbed.
 3. S. Armfield and R. Street, The pressure accuracy of fractional-step methods for the Navier-Stokes equations on staggered grids, _ANZIAM J._, 44, C20&ndash;C39 (2003).
 4. H. Elman, V. E. Howle, J. Shadid, R. Shuttleworth, and R. Tuminaro, A taxonomy and comparison of parallel block multi-level preconditioners for the incompressible Navier–Stokes equations, _J. Comput. Phys._, 227, 1790&ndash;1808 (2008)
 5. J. Perot, An analysis of the fractional step method, _J. Comput. Phys._, 108, 51&ndash;58 (1993).
-6. J. Mohd-Yusof, Combined immersed-boundary/B-spline methods for simulations of flow in complex geometries, _Annual Research Briefs_, Center for Turbulence Research, 317&ndash;327 (1997).
-7. J. Kim, D. Kim, and H. Choi, An immersed-boundary finite-volume method for simulations of flow in complex geometries, _J. Comput. Phys._, 171, 132&ndash;150 (2001).
-8. E. A. Fadlun, R. Verzicco, P. Orlandi, and J. Mohd-Yusof, Combined immersed-boundary finite-difference methods for three-dimensional complex flow simulations, _J. Comput. Phys._, 161, 35&ndash;60 (2000).

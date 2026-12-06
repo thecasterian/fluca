@@ -1,10 +1,11 @@
 Loaded mesh: 1 bodies
   body 0: presampled
-ELEMENT: original FLUID 16 FORCING 32 SOLID 16, loaded FLUID 16 FORCING 32 SOLID 16
+ELEMENT: original FLUID 496 GHOST 16 SOLID 0, loaded FLUID 496 GHOST 16 SOLID 0
   LevelSet mismatches 0, BodyId mismatches 0, body 2 points 0
-LEFT: original FLUID 36 FORCING 32 SOLID 12, loaded FLUID 36 FORCING 32 SOLID 12
+LEFT: original FLUID 564 GHOST 0 SOLID 12, loaded FLUID 564 GHOST 0 SOLID 12
   LevelSet mismatches 0, BodyId mismatches 0, body 2 points 0
-DOWN: original FLUID 48 FORCING 24 SOLID 8, loaded FLUID 48 FORCING 24 SOLID 8
+DOWN: original FLUID 568 GHOST 0 SOLID 8, loaded FLUID 568 GHOST 0 SOLID 8
   LevelSet mismatches 0, BodyId mismatches 0, body 2 points 0
-BACK: original FLUID 48 FORCING 24 SOLID 8, loaded FLUID 48 FORCING 24 SOLID 8
+BACK: original FLUID 568 GHOST 0 SOLID 8, loaded FLUID 568 GHOST 0 SOLID 8
   LevelSet mismatches 0, BodyId mismatches 0, body 2 points 0
+records match: yes

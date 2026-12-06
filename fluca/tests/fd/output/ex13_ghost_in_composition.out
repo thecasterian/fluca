@@ -1,0 +1,2 @@
+error code: 56
+error message: FLUCAFDIBGHOST stencils exist only at owned ghost rows and cannot be an operand of composition; form the product as matrices

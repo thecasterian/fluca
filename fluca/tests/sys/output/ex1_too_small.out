@@ -1,0 +1,2 @@
+error code: 60
+message: needs at least 5 cells per rank in each direction, rank owns 4 in direction 0
