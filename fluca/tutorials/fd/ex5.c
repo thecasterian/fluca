@@ -10,7 +10,8 @@ static const char help[] = "Solve the 2D Poisson equation outside an immersed ci
                            "Options:\n"
                            "  -cx <real> : x coordinate of the circle centre (default: 0.51)\n"
                            "  -cy <real> : y coordinate of the circle centre (default: 0.47)\n"
-                           "  -r <real>  : circle radius (default: 0.2)\n";
+                           "  -r <real>  : circle radius (default: 0.2)\n"
+                           "  -sol_view flucacgns:<file> : write the grid, the level set and the solution to a CGNS file\n";
 
 typedef struct {
   PetscReal c[2], R;
@@ -201,12 +202,13 @@ int main(int argc, char **argv)
     {0.51, 0.47},
     0.2
   };
-  FlucaFD   sys;
-  Mat       A;
-  Vec       u, b, r0;
-  KSP       ksp;
-  PetscInt  N, counts[3];
-  PetscReal err[2];
+  const MeshField field = {"Solution", DMSTAG_ELEMENT, 0, 1};
+  FlucaFD         sys;
+  Mat             A;
+  Vec             u, b, r0;
+  KSP             ksp;
+  PetscInt        N, counts[3];
+  PetscReal       err[2];
 
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
 
@@ -238,7 +240,7 @@ int main(int argc, char **argv)
 
   /* The operator is affine: sys(u) = A u + r0, where r0 = sys(0) collects the domain wall values and the circle wall
      values. Solve A u = b - r0 with b = f at FLUID cells and 0 at GHOST and SOLID cells */
-  PetscCall(DMCreateGlobalVector(dm, &u));
+  PetscCall(MeshCreateGlobalVector(mesh, 1, &field, &u)); /* VecView() writes it to CGNS as field "Solution" */
   PetscCall(DMCreateGlobalVector(dm, &b));
   PetscCall(DMCreateGlobalVector(dm, &r0));
   PetscCall(VisitCells(mesh, dm, FILL_SOURCE, b, NULL, counts));

@@ -382,7 +382,7 @@ PetscErrorCode NSViewFromOptions(NS ns, PetscObject obj, const char name[])
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(ns, NS_CLASSID, 1);
-  PetscCall(FlucaObjectViewFromOptions((PetscObject)ns, obj, name));
+  PetscCall(PetscObjectViewFromOptions((PetscObject)ns, obj, name));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

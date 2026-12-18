@@ -50,7 +50,7 @@ PetscErrorCode NSMonitorSetFromOptions(NS ns, const char name[], const char help
   PetscBool         flg;
 
   PetscFunctionBegin;
-  PetscCall(FlucaOptionsCreateViewer(PetscObjectComm((PetscObject)ns), ((PetscObject)ns)->options, ((PetscObject)ns)->prefix, name, &viewer, &format, &flg));
+  PetscCall(PetscOptionsCreateViewer(PetscObjectComm((PetscObject)ns), ((PetscObject)ns)->options, ((PetscObject)ns)->prefix, name, &viewer, &format, &flg));
   if (flg) {
     PetscViewerAndFormat *vf;
     char                  interval_key[1024];
