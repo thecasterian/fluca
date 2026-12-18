@@ -2,8 +2,6 @@
 #include <fluca/private/meshimpl.h>
 #include <petscdmda.h>
 
-#define FLUCAFD_FD_DOT_STEP 1e-5
-
 /* Build the spatial coordinate array for a boundary point */
 static PetscErrorCode EvaluateBCCoordinate_Private(FlucaFD fd, PetscInt boundary_face, PetscInt i, PetscInt j, PetscInt k, PetscReal x[])
 {
@@ -101,25 +99,20 @@ PetscErrorCode FlucaFDEvaluateBCValueDot_Internal(FlucaFD fd, const FlucaFDBound
 
 PetscErrorCode FlucaFDEvaluateIBValue_Internal(FlucaFD fd, PetscReal t, const FlucaFDStencilPoint *point, PetscBool dot, PetscScalar *value)
 {
-  const MeshIBForcingPoint *fp;
-  PetscReal                 x[3];
-  PetscScalar               u[3];
-  PetscInt                  body = -1, n;
+  PetscReal   x[3];
+  PetscScalar u[3];
+  PetscInt    body;
 
   PetscFunctionBegin;
-  if (point->boundary_face < 0) {
-    PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, point->loc, point->i, point->j, point->k, x));
-    PetscCall(MeshIBGetBodyId_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &body));
-  } else {
-    PetscCall(MeshIBGetForcingPoint_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &fp));
-    PetscCheck(fp, PETSC_COMM_SELF, PETSC_ERR_PLIB, "No forcing record at (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ")", point->i, point->j, point->k);
-    for (n = 0; n < fp->ncut; ++n) {
-      if (2 * fp->cuts[n].dir + fp->cuts[n].side != point->boundary_face) continue;
-      body = fp->cuts[n].body;
-      PetscCall(PetscArraycpy(x, fp->cuts[n].x_ib, 3));
-    }
-    PetscCheck(body >= 0, PETSC_COMM_SELF, PETSC_ERR_PLIB, "No cut %" PetscInt_FMT " at forcing point (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ")", point->boundary_face, point->i, point->j, point->k);
+  if (point->boundary_face == 0) {
+    /* Wall datum of a ghost cell, from the FLUCAFDIBGHOST that made the point */
+    PetscCheck(point->src, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Wall datum point at (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT ") has no source operator", point->i, point->j, point->k);
+    PetscCall(FlucaFDIBGhostEvaluateDatum_Internal(point->src, t, point->i, point->j, point->k, dot, value));
+    PetscFunctionReturn(PETSC_SUCCESS);
   }
+  PetscCheck(point->boundary_face < 0, PETSC_COMM_SELF, PETSC_ERR_SUP, "Immersed-boundary point with boundary face %" PetscInt_FMT " is not supported", point->boundary_face);
+  PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, point->loc, point->i, point->j, point->k, x));
+  PetscCall(MeshIBGetBodyId_Internal(fd->mesh, point->loc, point->i, point->j, point->k, &body));
   PetscCheck(point->c >= 0 && point->c < fd->dim, PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Velocity component %" PetscInt_FMT " out of range [0, %" PetscInt_FMT ")", point->c, fd->dim);
   PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, body, t, x, dot, u));
   *value = u[point->c];
@@ -268,7 +261,7 @@ static PetscBool FlucaFDStencilPointsSame_Private(const FlucaFDStencilPoint *a, 
     if (!FlucaFDScaleRefsSame_Private(a, b)) return PETSC_FALSE;
     return FlucaFDTVDRefsSame_Private(a, b);
   case FLUCAFD_STENCIL_IB:
-    if (!(a->i == b->i && a->j == b->j && a->k == b->k && a->c == b->c && a->loc == b->loc && a->boundary_face == b->boundary_face)) return PETSC_FALSE;
+    if (!(a->i == b->i && a->j == b->j && a->k == b->k && a->c == b->c && a->loc == b->loc && a->boundary_face == b->boundary_face && a->src == b->src)) return PETSC_FALSE;
     if (!FlucaFDScaleRefsSame_Private(a, b)) return PETSC_FALSE;
     return FlucaFDTVDRefsSame_Private(a, b);
   case FLUCAFD_STENCIL_GRID:
@@ -328,6 +321,16 @@ static PetscErrorCode IsOffGrid_Private(FlucaFD fd, const FlucaFDStencilPoint *p
     }
     PetscCall(FlucaFDUseFaceCoordinate_Internal(point->loc, d, &use_face_coord));
     PetscCall(FlucaFDGetGhostCorners_Internal(fd, d, use_face_coord, &gxs, &gxm, &gxe));
+    /* With a gather DM the local range is as wide as the gather width, except at a non-periodic domain edge */
+    if (fd->gather_width > fd->stencil_width) {
+      PetscInt extra = fd->gather_width - fd->stencil_width;
+
+      if (!(fd->is_first_rank[d] && !fd->periodic[d])) {
+        gxs -= extra;
+        gxm += extra;
+      }
+      if (!(fd->is_last_rank[d] && !fd->periodic[d])) gxm += extra;
+    }
 
     if (idx < gxs) {
       *is_off_grid = PETSC_TRUE;

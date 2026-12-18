@@ -1,0 +1,6 @@
+bodies: 1
+ELEMENT: fluid 768, ghost 60, solid 196
+LEFT: fluid 816, ghost 0, solid 240
+DOWN: fluid 816, ghost 0, solid 240
+ghost records 60, fallback 0
+nnb: min 12, max 12

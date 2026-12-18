@@ -34,7 +34,7 @@ FLUCA_EXTERN PetscErrorCode MeshCartesianCreate(DM, Mesh *);
 /* Immersed boundary */
 typedef enum {
   MESH_IB_FLUID,
-  MESH_IB_FORCING, /* not solid, with a solid star neighbour; carries a forcing record */
+  MESH_IB_GHOST, /* cell with phi < 0 and a fluid star neighbour; carries a ghost record. Faces are never GHOST */
   MESH_IB_SOLID,
 } MeshIBPointType;
 FLUCA_EXTERN const char *MeshIBPointTypes[];

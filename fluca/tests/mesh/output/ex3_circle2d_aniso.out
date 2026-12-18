@@ -1,0 +1,7 @@
+bodies: 1
+ELEMENT: fluid 2204, ghost 119, solid 749
+LEFT: fluid 2358, ghost 0, solid 810
+DOWN: fluid 2255, ghost 0, solid 849
+ghost records 119, fallback 0
+nnb: min 10, max 12
+intercepts exact: yes

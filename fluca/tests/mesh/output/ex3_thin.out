@@ -1,0 +1,1 @@
+MeshSetUp error: Ghost cell (15, 0, 0) has fluid on both sides along direction 0: bodies thinner than two cells are not supported

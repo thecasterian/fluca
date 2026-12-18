@@ -184,6 +184,7 @@ static PetscErrorCode FlucaFDGetStencilRaw_SecondOrderTVD(FlucaFD fd, PetscInt i
   points[0].k                    = (tvd->dir == FLUCAFD_Z) ? k - 1 : k;
   points[0].c                    = fd->input_c;
   points[0].boundary_face        = 0;
+  points[0].src                  = NULL;
   points[0].v                    = 0.5;
   points[0].nscales              = 0;
   points[0].ntvds                = 1;
@@ -208,6 +209,7 @@ static PetscErrorCode FlucaFDGetStencilRaw_SecondOrderTVD(FlucaFD fd, PetscInt i
   points[1].k                    = k;
   points[1].c                    = fd->input_c;
   points[1].boundary_face        = 0;
+  points[1].src                  = NULL;
   points[1].v                    = 0.5;
   points[1].nscales              = 0;
   points[1].ntvds                = 1;

@@ -18,10 +18,12 @@ static PetscErrorCode FlucaFDSetUp_IBSelect(FlucaFD fd)
     for (f = 0; f < 2 * FLUCAFD_MAX_DIM; ++f)
       PetscCheck(fd->bcs[c][f].type == FLUCAFD_BC_NONE && !fd->bcs[c][f].fn, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Set domain boundary conditions on the operands, not on FLUCAFDIBSELECT");
   }
+  fd->gather_width = 0;
   for (type = 0; type < FLUCAFD_IB_NPOINTTYPES; ++type) {
     op = sel->operand[type];
     if (!op) continue;
-    any = PETSC_TRUE;
+    any              = PETSC_TRUE;
+    fd->gather_width = PetscMax(fd->gather_width, op->gather_width);
     PetscCall(FlucaFDValidateOperand_Internal(fd, op));
     PetscCheck(op->input_loc == fd->input_loc && op->input_c == fd->input_c, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "%s operand input must match the select input", MeshIBPointTypes[type]);
     PetscCheck(op->output_loc == fd->output_loc && op->output_c == fd->output_c, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_INCOMP, "%s operand output must match the select output", MeshIBPointTypes[type]);
@@ -49,8 +51,16 @@ static PetscErrorCode FlucaFDGetStencilRaw_IBSelect(FlucaFD fd, PetscInt i, Pets
 
   PetscFunctionBegin;
   PetscCall(MeshGetIBPointType(fd->mesh, fd->output_loc, i, j, k, &type)); /* FLUID everywhere when the Mesh has no bodies */
-  if (sel->operand[type]) PetscCall(FlucaFDGetStencilRaw(sel->operand[type], i, j, k, pattern, npoints, points));
-  else *npoints = 0;
+  if (sel->operand[type]) {
+    FlucaFD op = sel->operand[type];
+    const FlucaFDBoundaryCondition(*bcs)[2 * FLUCAFD_MAX_DIM];
+
+    PetscCall(FlucaFDGetStencilRaw(op, i, j, k, pattern, npoints, points));
+    /* Close the domain walls here, with the operand's own terms and conditions. The select's term list merges all its
+       operands, and closing with it would take the lowest order among them (an identity's), not this operand's */
+    PetscCall(FlucaFDGetBoundaryConditions_Internal(op, i, j, k, &bcs));
+    PetscCall(FlucaFDRemoveOffGridPoints_Internal(op, bcs, pattern, npoints, points));
+  } else *npoints = 0;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -115,8 +125,12 @@ PetscErrorCode FlucaFDCreate_IBSelect(FlucaFD fd)
 
 /* Picks the operand for each row by its IB point type; a NULL operand yields an empty row.
    Each row uses its operand's domain boundary conditions: set them on the operands, not on the select (setting them on the select is an error at setup).
-   Point types are exact only at owned points, so query its stencils at owned rows only. Must be the outermost operator. */
-PetscErrorCode FlucaFDIBSelectCreate(FlucaFD fluid, FlucaFD forcing, FlucaFD solid, FlucaFD *fd)
+   Point types are exact only at owned points, so query its stencils at owned rows only. Must be the outermost operator.
+   Its gather width is the largest of its operands'. Compositions with a FLUCAFDIBGHOST operand G (I the identity, L the physical operator):
+     extension      E = Select(I, G, G): FLUID cells unchanged, GHOST cells the fitted value, SOLID cells the body velocity
+     system rows    Select(L, Sum(I, Scale(G, -1)), Sum(I, Scale(G, -1))): L at FLUID rows, x - G x at GHOST and SOLID rows
+   A product with G inside is rejected by FlucaFDCOMPOSITION: form the product as matrices. */
+PetscErrorCode FlucaFDIBSelectCreate(FlucaFD fluid, FlucaFD ghost, FlucaFD solid, FlucaFD *fd)
 {
   FlucaFD  ops[FLUCAFD_IB_NPOINTTYPES];
   FlucaFD  first = NULL;
@@ -125,12 +139,12 @@ PetscErrorCode FlucaFDIBSelectCreate(FlucaFD fluid, FlucaFD forcing, FlucaFD sol
 
   PetscFunctionBegin;
   if (fluid) PetscValidHeaderSpecific(fluid, FLUCAFD_CLASSID, 1);
-  if (forcing) PetscValidHeaderSpecific(forcing, FLUCAFD_CLASSID, 2);
+  if (ghost) PetscValidHeaderSpecific(ghost, FLUCAFD_CLASSID, 2);
   if (solid) PetscValidHeaderSpecific(solid, FLUCAFD_CLASSID, 3);
   PetscAssertPointer(fd, 4);
-  ops[MESH_IB_FLUID]   = fluid;
-  ops[MESH_IB_FORCING] = forcing;
-  ops[MESH_IB_SOLID]   = solid;
+  ops[MESH_IB_FLUID] = fluid;
+  ops[MESH_IB_GHOST] = ghost;
+  ops[MESH_IB_SOLID] = solid;
   for (type = 0; type < FLUCAFD_IB_NPOINTTYPES; ++type) {
     if (!ops[type]) continue;
     PetscCheck(ops[type]->setupcalled, PetscObjectComm((PetscObject)ops[type]), PETSC_ERR_ARG_WRONGSTATE, "%s operand must be set up before calling FlucaFDIBSelectCreate", MeshIBPointTypes[type]);

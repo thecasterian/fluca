@@ -89,7 +89,7 @@ static PetscErrorCode PrintStencil(PetscInt dim, PetscInt npoints, FlucaFDStenci
     } else if (points[c].type == FLUCAFD_STENCIL_BOUNDARY) {
       PetscCall(PetscSNPrintf(comp, sizeof(comp), "type=boundary(%s), %sc=%" PetscInt_FMT, FlucaFDBoundaryNames[points[c].boundary_face], coord, points[c].c));
     } else if (points[c].type == FLUCAFD_STENCIL_IB) {
-      PetscCall(PetscSNPrintf(comp, sizeof(comp), "type=ib(%s), %sc=%" PetscInt_FMT, points[c].boundary_face < 0 ? "self" : FlucaFDBoundaryNames[points[c].boundary_face], coord, points[c].c));
+      PetscCall(PetscSNPrintf(comp, sizeof(comp), "type=ib(%s), %sc=%" PetscInt_FMT, points[c].boundary_face < 0 ? "self" : "wall", coord, points[c].c));
     } else {
       PetscCall(PetscSNPrintf(comp, sizeof(comp), "type=grid, %sc=%" PetscInt_FMT, coord, points[c].c));
     }

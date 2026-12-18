@@ -2,248 +2,432 @@
 #include <flucasys.h>
 #include <petscdmstag.h>
 
-#include "fdtest.h"
-
-static const char help[] = "Test FLUCAFDIBFORCING: forcing and solid rows of the immersed boundary\n"
+static const char help[] = "Test FLUCAFDIBGHOST: the ghost-cell extension Select(I, G, G) reproduces quadratic fields at ghost cells\n"
                            "Options:\n"
-                           "  -case <wall|oblique|disk|prealloc> : geometry and check (default: wall)\n"
-                           "  -flucafd_ib_interpolation_order <1|2>\n";
+                           "  -case <dirichlet_zero|dirichlet_rotating|neumann|sphere3d|edge|periodic|periodic_wrap|twocircles|prealloc> : body, wall condition and field\n"
+                           "  (DMStag options such as -stag_boundary_type_x set the grid)\n";
 
-#define WALL_X0 0.28125
+#define OMEGA 1.3
 
-static PetscErrorCode Wall_Private(PetscInt dim, const PetscReal x[], void *ctx, PetscReal *phi)
+/* Quadratic level sets: phi = |x - c|^2 - R^2 */
+typedef struct {
+  PetscReal c[3], R;
+} Quadric;
+
+static const Quadric circle = {
+  {0.51, 0.47, 0.},
+  0.3
+};
+static const Quadric sphere = {
+  {0.51, 0.47, 0.53},
+  0.3
+};
+/* Cut by the bottom wall. Its centre lies below the wall: a centre above it makes the normals at the contact line point
+   into the wall, and those ghosts then find fewer fluid cells near their (clamped) image points than set-up requires */
+static const Quadric edgecircle = {
+  {0.51, -0.05, 0.},
+  0.25
+};
+static const Quadric percircle = {
+  {0.02, 0.47, 0.},
+  0.2
+};
+/* Its left side lies on the periodic boundary x = 0: fit nodes of the ghosts there lie beyond the DM halo, past the
+   boundary */
+static const Quadric wrapcircle = {
+  {0.2, 0.47, 0.},
+  0.2
+};
+static const Quadric twocircs[2] = {
+  {{0.27, 0.5, 0.}, 0.2},
+  {{0.73, 0.5, 0.}, 0.2}
+};
+
+static PetscReal QuadricValue_Private(PetscInt dim, const PetscReal x[], const Quadric *q)
+{
+  PetscReal phi = -q->R * q->R;
+  PetscInt  d;
+
+  for (d = 0; d < dim; ++d) phi += (x[d] - q->c[d]) * (x[d] - q->c[d]);
+  return phi;
+}
+
+static PetscErrorCode Quadric_Private(PetscInt dim, const PetscReal x[], void *ctx, PetscReal *phi)
 {
   PetscFunctionBeginUser;
-  *phi = x[0] - WALL_X0;
+  *phi = QuadricValue_Private(dim, x, (const Quadric *)ctx);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode Oblique_Private(PetscInt dim, const PetscReal x[], void *ctx, PetscReal *phi)
+/* Quadric periodic in x with period 1: the nearest of the copies shifted by -1, 0 and 1 */
+static PetscReal PeriodicValue_Private(PetscInt dim, const PetscReal x[], const Quadric *q)
+{
+  PetscReal y[3], phi, best = PETSC_MAX_REAL;
+  PetscInt  s;
+
+  for (s = -1; s <= 1; ++s) {
+    y[0] = x[0] + s;
+    y[1] = x[1];
+    y[2] = x[2];
+    phi  = QuadricValue_Private(dim, y, q);
+    best = PetscMin(best, phi);
+  }
+  return best;
+}
+
+static PetscErrorCode Periodic_Private(PetscInt dim, const PetscReal x[], void *ctx, PetscReal *phi)
 {
   PetscFunctionBeginUser;
-  *phi = 0.6 * x[0] + 0.8 * x[1] - 0.7575;
+  *phi = PeriodicValue_Private(dim, x, (const Quadric *)ctx);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode Disk_Private(PetscInt dim, const PetscReal x[], void *ctx, PetscReal *phi)
-{
-  PetscFunctionBeginUser;
-  *phi = PetscSqrtReal((x[0] - 0.5) * (x[0] - 0.5) + (x[1] - 0.5) * (x[1] - 0.5)) - 0.3;
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-/* Rigid rotation about (0.5, 0.5) with angular velocity omega(t) = t */
+/* Rigid rotation about the circle centre */
 static PetscErrorCode Rotation_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar u[])
 {
   PetscFunctionBeginUser;
-  u[0] = -t * (x[1] - 0.5);
-  u[1] = t * (x[0] - 0.5);
+  u[0] = -OMEGA * (x[1] - circle.c[1]);
+  u[1] = OMEGA * (x[0] - circle.c[0]);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode RotationDot_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar u[])
+static PetscReal TwoCirclesField_Private(const PetscReal x[])
+{ return x[0] * x[0] - x[1] + 0.3 * x[0] * x[1]; }
+
+static PetscErrorCode TwoCirclesVelocity_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar u[])
 {
   PetscFunctionBeginUser;
-  u[0] = -(x[1] - 0.5);
-  u[1] = x[0] - 0.5;
+  u[0] = TwoCirclesField_Private(x);
+  u[1] = 0.;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscReal Clean_Private(PetscReal v)
-{
-  return PetscAbsReal(v) < 1e-12 ? 0. : v;
-}
+static PetscReal Pressure_Private(const PetscReal x[])
+{ return x[0] * x[0] + 0.5 * x[0] * x[1] - x[1] + 0.2; }
 
-/* Component 0 = (x - x0)^order + 0.5, or phi_oblique + 0.5 if oblique; component 1 = 0 */
-static PetscErrorCode FillField_Private(DM dm, PetscInt order, PetscBool oblique, Vec u)
+/* n . grad p with n the unit normal of the circle, pointing into the fluid */
+static PetscErrorCode PressureNormalDerivative_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
 {
-  Vec                 ul;
-  PetscScalar      ***arr;
-  const PetscScalar **cx, **cy;
-  PetscInt            xs, ys, xm, ym, i, j, slot, cslot;
+  PetscReal n[2], len;
 
   PetscFunctionBeginUser;
-  PetscCall(DMStagGetProductCoordinateArraysRead(dm, &cx, &cy, NULL));
+  len    = PetscSqrtReal((x[0] - circle.c[0]) * (x[0] - circle.c[0]) + (x[1] - circle.c[1]) * (x[1] - circle.c[1]));
+  n[0]   = (x[0] - circle.c[0]) / len;
+  n[1]   = (x[1] - circle.c[1]) / len;
+  *value = n[0] * (2. * x[0] + 0.5 * x[1]) + n[1] * (0.5 * x[0] - 1.);
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+typedef enum {
+  CASE_DIRICHLET_ZERO,
+  CASE_DIRICHLET_ROTATING,
+  CASE_NEUMANN,
+  CASE_SPHERE3D,
+  CASE_EDGE,
+  CASE_PERIODIC,
+  CASE_PERIODIC_WRAP,
+  CASE_TWOCIRCLES,
+  CASE_PREALLOC,
+} TestCase;
+static const char *const TestCases[] = {"dirichlet_zero", "dirichlet_rotating", "neumann", "sphere3d", "edge", "periodic", "periodic_wrap", "twocircles", "prealloc", "TestCase", "CASE_", NULL};
+
+/* The analytic field of each case */
+static PetscReal Field_Private(TestCase tc, PetscInt dim, const PetscReal x[])
+{
+  switch (tc) {
+  case CASE_DIRICHLET_ROTATING:
+    return -OMEGA * (x[1] - circle.c[1]);
+  case CASE_NEUMANN:
+    return Pressure_Private(x);
+  case CASE_SPHERE3D:
+    return QuadricValue_Private(dim, x, &sphere);
+  case CASE_EDGE:
+    return QuadricValue_Private(dim, x, &edgecircle);
+  case CASE_PERIODIC:
+    return PeriodicValue_Private(dim, x, &percircle);
+  case CASE_PERIODIC_WRAP:
+    return PeriodicValue_Private(dim, x, &wrapcircle);
+  case CASE_TWOCIRCLES:
+    return TwoCirclesField_Private(x);
+  default:
+    return QuadricValue_Private(dim, x, &circle);
+  }
+}
+
+static PetscErrorCode AddBody_Private(Mesh mesh, IBBodyLevelSetFn *fn, const void *ctx, IBBodyVelocityFn *vel)
+{
+  IBBody body;
+
+  PetscFunctionBeginUser;
+  PetscCall(IBBodyCreate(PETSC_COMM_WORLD, &body));
+  PetscCall(IBBodySetType(body, IBBODYLEVELSET));
+  PetscCall(IBBodyLevelSetSetFunction(body, fn, (void *)ctx));
+  if (vel) PetscCall(IBBodySetVelocityFunction(body, vel, NULL, NULL));
+  PetscCall(MeshAddBody(mesh, body));
+  PetscCall(IBBodyDestroy(&body));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Element centre of (i, j, k) */
+static void CellCentre_Private(PetscInt dim, const PetscScalar **coord[], PetscInt slot, PetscInt i, PetscInt j, PetscInt k, PetscReal x[])
+{
+  x[0] = PetscRealPart(coord[0][i][slot]);
+  x[1] = PetscRealPart(coord[1][j][slot]);
+  x[2] = dim > 2 ? PetscRealPart(coord[2][k][slot]) : 0.;
+}
+
+/* Fill u with the field at every owned cell; with y, instead check y against the field at every owned GHOST cell and
+   count them */
+static PetscErrorCode FieldLoop_Private(TestCase tc, Mesh mesh, DM dm, Vec u, Vec y, PetscInt *nghost)
+{
+  Vec                 v;
+  const PetscScalar **coord[3] = {NULL, NULL, NULL};
+  PetscScalar        *arr;
+  PetscInt            dim, s[3] = {0, 0, 0}, m[3] = {1, 1, 1}, p[3], cslot, idx;
+  PetscReal           x[3], f, err;
+  MeshIBPointType     type;
+  DMStagStencil       st;
+
+  PetscFunctionBeginUser;
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMStagGetCorners(dm, &s[0], &s[1], &s[2], &m[0], &m[1], &m[2], NULL, NULL, NULL));
+  if (dim < 3) {
+    s[2] = 0;
+    m[2] = 1;
+  }
+  PetscCall(DMStagGetProductCoordinateArraysRead(dm, &coord[0], &coord[1], &coord[2]));
   PetscCall(DMStagGetProductCoordinateLocationSlot(dm, DMSTAG_ELEMENT, &cslot));
-  PetscCall(DMStagGetLocationSlot(dm, DMSTAG_ELEMENT, 0, &slot));
-  PetscCall(DMStagGetCorners(dm, &xs, &ys, NULL, &xm, &ym, NULL, NULL, NULL, NULL));
-  PetscCall(DMGetLocalVector(dm, &ul));
-  PetscCall(VecZeroEntries(ul));
-  PetscCall(DMStagVecGetArray(dm, ul, &arr));
-  for (j = ys; j < ys + ym; ++j)
-    for (i = xs; i < xs + xm; ++i) {
-      if (oblique) arr[j][i][slot] = 0.6 * PetscRealPart(cx[i][cslot]) + 0.8 * PetscRealPart(cy[j][cslot]) - 0.7575 + 0.5;
-      else arr[j][i][slot] = PetscPowRealInt(PetscRealPart(cx[i][cslot]) - WALL_X0, order) + 0.5;
-    }
-  PetscCall(DMStagVecRestoreArray(dm, ul, &arr));
-  PetscCall(DMLocalToGlobal(dm, ul, INSERT_VALUES, u));
-  PetscCall(DMRestoreLocalVector(dm, &ul));
-  PetscCall(DMStagRestoreProductCoordinateArraysRead(dm, &cx, &cy, NULL));
+  PetscCall(DMGetLocalVector(dm, &v));
+  if (y) PetscCall(DMGlobalToLocal(dm, y, INSERT_VALUES, v));
+  else PetscCall(VecZeroEntries(v));
+  PetscCall(VecGetArray(v, &arr));
+  *nghost = 0;
+  for (p[2] = s[2]; p[2] < s[2] + m[2]; ++p[2])
+    for (p[1] = s[1]; p[1] < s[1] + m[1]; ++p[1])
+      for (p[0] = s[0]; p[0] < s[0] + m[0]; ++p[0]) {
+        CellCentre_Private(dim, coord, cslot, p[0], p[1], p[2], x);
+        f      = Field_Private(tc, dim, x);
+        st.loc = DMSTAG_ELEMENT;
+        st.i   = p[0];
+        st.j   = p[1];
+        st.k   = p[2];
+        st.c   = 0;
+        PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &st, &idx));
+        if (!y) {
+          arr[idx] = f;
+          continue;
+        }
+        PetscCall(MeshGetIBPointType(mesh, DMSTAG_ELEMENT, p[0], p[1], p[2], &type));
+        if (type != MESH_IB_GHOST) continue;
+        ++*nghost;
+        err = PetscAbsReal(PetscRealPart(arr[idx]) - f);
+        PetscCheck(err < 1e-10, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT "): extension %g, field %g, error %g", p[0], p[1], p[2], (double)PetscRealPart(arr[idx]), (double)f, (double)err);
+      }
+  PetscCall(VecRestoreArray(v, &arr));
+  if (!y) PetscCall(DMLocalToGlobal(dm, v, INSERT_VALUES, u));
+  PetscCall(DMRestoreLocalVector(dm, &v));
+  PetscCall(DMStagRestoreProductCoordinateArraysRead(dm, &coord[0], &coord[1], &coord[2]));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode PrintValue_Private(DM dm, Vec y, PetscInt i, PetscInt j, const char label[])
+/* Preallocate an AIJ matrix from the pattern (pattern true) or the values (pattern false) of fd */
+static PetscErrorCode CreateFromPreallocator_Private(DM dm, FlucaFD fd, PetscBool pattern, Mat *A)
 {
-  DMStagStencil s;
-  PetscScalar   v;
-  Vec           yl;
+  Mat                    prealloc;
+  ISLocalToGlobalMapping ltog;
+  PetscInt               m;
 
   PetscFunctionBeginUser;
-  PetscCall(DMGetLocalVector(dm, &yl));
-  PetscCall(DMGlobalToLocal(dm, y, INSERT_VALUES, yl));
-  s.i   = i;
-  s.j   = j;
-  s.k   = 0;
-  s.c   = 0;
-  s.loc = DMSTAG_ELEMENT;
-  PetscCall(DMStagVecGetValuesStencil(dm, yl, 1, &s, &v));
-  PetscCall(DMRestoreLocalVector(dm, &yl));
-  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s at (%" PetscInt_FMT ", %" PetscInt_FMT "): %.6f\n", label, i, j, (double)Clean_Private(PetscRealPart(v))));
+  PetscCall(DMStagGetEntries(dm, &m));
+  PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
+  PetscCall(MatCreate(PETSC_COMM_WORLD, &prealloc));
+  PetscCall(MatSetType(prealloc, MATPREALLOCATOR));
+  PetscCall(MatSetSizes(prealloc, m, m, PETSC_DETERMINE, PETSC_DETERMINE));
+  PetscCall(MatSetLocalToGlobalMapping(prealloc, ltog, ltog));
+  PetscCall(MatSetUp(prealloc));
+  if (pattern) PetscCall(FlucaFDGetOperatorPattern(fd, dm, dm, prealloc));
+  else PetscCall(FlucaFDGetOperator(fd, dm, dm, prealloc));
+  PetscCall(MatAssemblyBegin(prealloc, MAT_FINAL_ASSEMBLY));
+  PetscCall(MatAssemblyEnd(prealloc, MAT_FINAL_ASSEMBLY));
+  PetscCall(MatCreate(PETSC_COMM_WORLD, A));
+  PetscCall(MatSetSizes(*A, m, m, PETSC_DETERMINE, PETSC_DETERMINE));
+  PetscCall(MatSetType(*A, MATAIJ));
+  PetscCall(MatSetLocalToGlobalMapping(*A, ltog, ltog));
+  PetscCall(MatPreallocatorPreallocate(prealloc, PETSC_TRUE, *A));
+  PetscCall(MatDestroy(&prealloc));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode PrintStencilAt_Private(FlucaFD fd, PetscInt i, PetscInt j)
+/* The pattern and the assembled operator have the same nonzeros, and the operator's values add no entry to the pattern */
+static PetscErrorCode ComparePattern_Private(DM dm, FlucaFD fd)
 {
-  FlucaFDStencilPoint points[64];
-  PetscInt            npoints;
+  Mat       Apattern, Avalue;
+  MatInfo   info;
+  PetscReal nz_pattern, nz_value, nz_after;
 
   PetscFunctionBeginUser;
-  PetscCall(FlucaFDGetStencil(fd, 0., i, j, 0, &npoints, points));
-  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Stencil at (%" PetscInt_FMT ", %" PetscInt_FMT "):\n  npoints = %" PetscInt_FMT "\n", i, j, npoints));
-  PetscCall(PrintStencil(2, npoints, points));
+  PetscCall(CreateFromPreallocator_Private(dm, fd, PETSC_TRUE, &Apattern));
+  PetscCall(CreateFromPreallocator_Private(dm, fd, PETSC_FALSE, &Avalue));
+  PetscCall(MatGetInfo(Apattern, MAT_GLOBAL_SUM, &info));
+  nz_pattern = info.nz_used;
+  PetscCall(MatGetInfo(Avalue, MAT_GLOBAL_SUM, &info));
+  nz_value = info.nz_used;
+  PetscCall(MatSetOption(Apattern, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE));
+  PetscCall(FlucaFDGetOperator(fd, dm, dm, Apattern));
+  PetscCall(MatAssemblyBegin(Apattern, MAT_FINAL_ASSEMBLY));
+  PetscCall(MatAssemblyEnd(Apattern, MAT_FINAL_ASSEMBLY));
+  PetscCall(MatGetInfo(Apattern, MAT_GLOBAL_SUM, &info));
+  nz_after = info.nz_used;
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "nonzeros: pattern %.0f, operator %.0f\n", (double)nz_pattern, (double)nz_value));
+  PetscCheck(nz_pattern == nz_value && nz_after == nz_pattern, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Pattern (%.0f, %.0f after inserting the operator) differs from the operator (%.0f)", (double)nz_pattern, (double)nz_after, (double)nz_value);
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pattern equals operator: yes\n"));
+  PetscCall(MatDestroy(&Avalue));
+  PetscCall(MatDestroy(&Apattern));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 int main(int argc, char **argv)
 {
-  DM                     dm;
-  Mesh                   mesh;
-  IBBody                 body;
-  FlucaFD                fd;
-  Vec                    u, y;
-  Mat                    A;
-  char                   cs[64] = "wall";
-  PetscBool              isdisk, isprealloc, isoblique;
-  PetscInt               N, order = 2, i, ir, gr, ncols, nnz;
-  const PetscScalar     *vals;
-  const PetscScalar      u_wall[2] = {0.5, 0.};
-  MeshIBPointType        type;
-  DMStagStencil          row;
-  ISLocalToGlobalMapping ltog;
+  DM       dm;
+  Mesh     mesh;
+  FlucaFD  ident, ghost, ext;
+  Vec      u, y;
+  TestCase tc = CASE_DIRICHLET_ZERO;
+  PetscInt nghost;
 
+  PetscFunctionBeginUser;
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
-  PetscCall(PetscOptionsGetString(NULL, NULL, "-case", cs, sizeof(cs), NULL));
-  PetscCall(PetscStrcmp(cs, "disk", &isdisk));
-  PetscCall(PetscStrcmp(cs, "prealloc", &isprealloc));
-  PetscCall(PetscStrcmp(cs, "oblique", &isoblique));
-  N = (isdisk || isoblique) ? 16 : 8; /* oblique: [0,2]^2 with h = 1/8, so that the wall leaves through no domain corner */
+  PetscOptionsBegin(PETSC_COMM_WORLD, NULL, "FLUCAFDIBGHOST test", NULL);
+  PetscCall(PetscOptionsEnum("-case", "Test case", NULL, TestCases, (PetscEnum)tc, (PetscEnum *)&tc, NULL));
+  PetscOptionsEnd();
 
-  PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, N, N, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 2, DMSTAG_STENCIL_STAR, 2, NULL, NULL, &dm));
+  if (tc == CASE_SPHERE3D) PetscCall(DMStagCreate3d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 16, 16, 16, PETSC_DECIDE, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, NULL, &dm));
+  else PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 32, 32, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, &dm));
+  PetscCall(DMSetFromOptions(dm));
   PetscCall(DMSetUp(dm));
-  PetscCall(DMStagSetUniformCoordinatesProduct(dm, 0., isoblique ? 2. : 1., 0., isoblique ? 2. : 1., 0., 0.));
+  PetscCall(DMStagSetUniformCoordinatesProduct(dm, 0., 1., 0., 1., 0., 1.));
   PetscCall(MeshCartesianCreate(dm, &mesh));
-  PetscCall(IBBodyCreate(PETSC_COMM_WORLD, &body));
-  PetscCall(IBBodySetType(body, IBBODYLEVELSET));
-  if (isdisk) {
-    PetscCall(IBBodyLevelSetSetFunction(body, Disk_Private, NULL));
-    PetscCall(IBBodySetVelocityFunction(body, Rotation_Private, RotationDot_Private, NULL));
-  } else {
-    PetscCall(IBBodyLevelSetSetFunction(body, isoblique ? Oblique_Private : Wall_Private, NULL));
-    PetscCall(IBBodySetVelocity(body, 2, u_wall));
+  switch (tc) {
+  case CASE_DIRICHLET_ROTATING:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &circle, Rotation_Private));
+    break;
+  case CASE_SPHERE3D:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &sphere, NULL));
+    break;
+  case CASE_EDGE:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &edgecircle, NULL));
+    break;
+  case CASE_PERIODIC:
+    PetscCall(AddBody_Private(mesh, Periodic_Private, &percircle, NULL));
+    break;
+  case CASE_PERIODIC_WRAP:
+    PetscCall(AddBody_Private(mesh, Periodic_Private, &wrapcircle, NULL));
+    break;
+  case CASE_TWOCIRCLES:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &twocircs[0], TwoCirclesVelocity_Private));
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &twocircs[1], TwoCirclesVelocity_Private));
+    break;
+  default:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &circle, NULL));
   }
-  PetscCall(MeshAddBody(mesh, body));
+  PetscCall(MeshSetFromOptions(mesh));
   PetscCall(MeshSetUp(mesh));
 
-  PetscCall(FlucaFDIBForcingCreate(mesh, DMSTAG_ELEMENT, 0, 0, &fd));
-  PetscCall(FlucaFDSetFromOptions(fd));
-  PetscCall(FlucaFDSetUp(fd));
-  PetscCall(PetscOptionsGetInt(NULL, NULL, "-flucafd_ib_interpolation_order", &order, NULL));
+  PetscCall(FlucaFDDerivativeCreate(mesh, FLUCAFD_X, 0, 1, DMSTAG_ELEMENT, 0, DMSTAG_ELEMENT, 0, &ident));
+  PetscCall(FlucaFDSetUp(ident));
+  PetscCall(FlucaFDIBGhostCreate(mesh, 0, &ghost));
+  if (tc == CASE_NEUMANN) PetscCall(FlucaFDIBGhostSetNeumann(ghost, PressureNormalDerivative_Private, NULL, NULL, NULL));
+  PetscCall(FlucaFDSetUp(ghost));
+  PetscCall(FlucaFDIBSelectCreate(ident, ghost, ghost, &ext));
+  PetscCall(FlucaFDSetUp(ext));
 
-  PetscCall(DMCreateGlobalVector(dm, &u));
-  PetscCall(DMCreateGlobalVector(dm, &y));
-  if (isprealloc) {
-    PetscCall(DMCreateMatrix(dm, &A));
-    PetscCall(MatSetOption(A, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_TRUE));
-    PetscCall(FlucaFDGetOperator(fd, dm, dm, A));
-    PetscCall(MatAssemblyBegin(A, MAT_FINAL_ASSEMBLY));
-    PetscCall(MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY));
-    row.i   = 2;
-    row.j   = 4;
-    row.k   = 0;
-    row.c   = 0;
-    row.loc = DMSTAG_ELEMENT;
-    PetscCall(DMStagStencilToIndexLocal(dm, 2, 1, &row, &ir));
-    PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
-    PetscCall(ISLocalToGlobalMappingApply(ltog, 1, &ir, &gr));
-    /* The DMStag pattern stores explicit zeros, so count only the nonzero values */
-    PetscCall(MatGetRow(A, gr, &ncols, NULL, &vals));
-    for (i = 0, nnz = 0; i < ncols; ++i)
-      if (vals[i] != 0.) ++nnz;
-    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Forcing row (2, 4) fits the DMStag preallocation; nonzeros: %" PetscInt_FMT "\n", nnz));
-    PetscCall(MatRestoreRow(A, gr, &ncols, NULL, &vals));
-    PetscCall(MatDestroy(&A));
-  } else if (isdisk) {
-    PetscCall(VecZeroEntries(u));
+  if (tc == CASE_PREALLOC) PetscCall(ComparePattern_Private(dm, ext));
+  else {
+    PetscCall(DMCreateGlobalVector(dm, &u));
+    PetscCall(DMCreateGlobalVector(dm, &y));
+    PetscCall(FieldLoop_Private(tc, mesh, dm, u, NULL, &nghost));
     PetscCall(VecZeroEntries(y));
-    PetscCall(FlucaFDApply(fd, 2., dm, dm, u, y));
-    PetscCall(PrintValue_Private(dm, y, 8, 8, "Apply, solid"));
-    for (i = 0; i < N; ++i) {
-      PetscCall(MeshGetIBPointType(mesh, DMSTAG_ELEMENT, i, 8, 0, &type));
-      if (type == MESH_IB_FORCING) break;
-    }
-    PetscCall(PrintValue_Private(dm, y, i, 8, "Apply, forcing"));
-    PetscCall(VecZeroEntries(y));
-    PetscCall(FlucaFDApplyDot(fd, 2., dm, dm, u, y));
-    PetscCall(PrintValue_Private(dm, y, 8, 8, "ApplyDot, solid"));
-    PetscCall(PrintValue_Private(dm, y, i, 8, "ApplyDot, forcing"));
-  } else if (isoblique) {
-    PetscCall(PrintStencilAt_Private(fd, 4, 4));
-    PetscCall(FillField_Private(dm, order, PETSC_TRUE, u));
-    PetscCall(VecZeroEntries(y));
-    PetscCall(FlucaFDApply(fd, 0., dm, dm, u, y));
-    PetscCall(PrintValue_Private(dm, y, 4, 4, "Residual, forcing"));
-  } else {
-    PetscCall(PrintStencilAt_Private(fd, 1, 4));
-    PetscCall(PrintStencilAt_Private(fd, 2, 4));
-    PetscCall(PrintStencilAt_Private(fd, 5, 4));
-    PetscCall(FillField_Private(dm, order, PETSC_FALSE, u));
-    PetscCall(VecZeroEntries(y));
-    PetscCall(FlucaFDApply(fd, 0., dm, dm, u, y));
-    PetscCall(PrintValue_Private(dm, y, 1, 4, "Residual, solid"));
-    PetscCall(PrintValue_Private(dm, y, 2, 4, "Residual, forcing"));
-    PetscCall(PrintValue_Private(dm, y, 5, 4, "Residual, fluid"));
+    PetscCall(FlucaFDApply(ext, 0., dm, dm, u, y));
+    PetscCall(FieldLoop_Private(tc, mesh, dm, u, y, &nghost));
+    PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &nghost, 1, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "ghost cells: %" PetscInt_FMT "\n", nghost));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "ghost values exact: yes\n"));
+    PetscCall(VecDestroy(&y));
+    PetscCall(VecDestroy(&u));
   }
 
-  PetscCall(VecDestroy(&y));
-  PetscCall(VecDestroy(&u));
-  PetscCall(FlucaFDDestroy(&fd));
-  PetscCall(IBBodyDestroy(&body));
+  PetscCall(FlucaFDDestroy(&ext));
+  PetscCall(FlucaFDDestroy(&ghost));
+  PetscCall(FlucaFDDestroy(&ident));
   PetscCall(MeshDestroy(&mesh));
   PetscCall(DMDestroy(&dm));
   PetscCall(FlucaFinalize());
+  return 0;
 }
 
 /*TEST
 
   test:
-    suffix: wall_order_1
+    suffix: dirichlet_zero
     nsize: 1
-    args: -case wall -flucafd_ib_interpolation_order 1
+    args: -case dirichlet_zero
 
   test:
-    suffix: wall_order_2
+    suffix: dirichlet_aniso
     nsize: 1
-    args: -case wall -flucafd_ib_interpolation_order 2
+    args: -case dirichlet_zero -stag_grid_y 64
 
   test:
-    suffix: oblique
+    suffix: dirichlet_rotating
     nsize: 1
-    args: -case oblique
+    args: -case dirichlet_rotating
 
   test:
-    suffix: disk
+    suffix: dirichlet_rotating_par
     nsize: 1
-    args: -case disk
+    args: -case dirichlet_rotating -stag_grid_x 64 -stag_grid_y 64
+    output_file: output/ex12_dirichlet_rotating_par.out
+
+  test:
+    suffix: neumann
+    nsize: 1
+    args: -case neumann
+
+  test:
+    suffix: sphere3d
+    nsize: 1
+    args: -case sphere3d
+
+  test:
+    suffix: sphere3d_aniso
+    nsize: 1
+    args: -case sphere3d -stag_grid_z 32
+
+  test:
+    suffix: edge
+    nsize: 1
+    args: -case edge
+
+  test:
+    suffix: periodic
+    nsize: 1
+    args: -case periodic -stag_boundary_type_x periodic
+
+  test:
+    suffix: periodic_par
+    nsize: 1
+    args: -case periodic -stag_boundary_type_x periodic -stag_grid_x 64 -stag_grid_y 64
+    output_file: output/ex12_periodic_par.out
+
+  test:
+    suffix: periodic_wrap
+    nsize: 1
+    args: -case periodic_wrap -stag_boundary_type_x periodic
+
+  test:
+    suffix: twocircles
+    nsize: 1
+    args: -case twocircles
 
   test:
     suffix: prealloc

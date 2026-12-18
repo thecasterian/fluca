@@ -1,4 +1,5 @@
-bodies: 0, level set: none
-ELEMENT: fluid 144, forcing 0, solid 0
-LEFT: fluid 156, forcing 0, solid 0
-DOWN: fluid 156, forcing 0, solid 0
+bodies: 0
+ELEMENT: fluid 1024, ghost 0, solid 0
+LEFT: fluid 1056, ghost 0, solid 0
+DOWN: fluid 1056, ghost 0, solid 0
+ghost records 0, fallback 0

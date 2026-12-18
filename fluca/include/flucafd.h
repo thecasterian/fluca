@@ -15,8 +15,8 @@ typedef const char *FlucaFDType;
 #define FLUCAFDSCALE          "scale"
 #define FLUCAFDSUM            "sum"
 #define FLUCAFDSECONDORDERTVD "secondordertvd"
-#define FLUCAFDIBFORCING      "ibforcing"
 #define FLUCAFDIBSELECT       "ibselect"
+#define FLUCAFDIBGHOST        "ibghost"
 
 FLUCA_EXTERN PetscClassId   FLUCAFD_CLASSID;
 FLUCA_EXTERN PetscErrorCode FlucaFDInitializePackage(void);
@@ -57,7 +57,7 @@ typedef enum {
   FLUCAFD_STENCIL_GRID,
   FLUCAFD_STENCIL_BOUNDARY,
   FLUCAFD_STENCIL_CONSTANT,
-  FLUCAFD_STENCIL_IB, /* body velocity at an immersed-boundary crossing (boundary_face = 2 * dir + side) or at a solid point (-1) */
+  FLUCAFD_STENCIL_IB, /* body velocity at a point (boundary_face = -1), or the wall datum of a ghost cell (boundary_face = 0) */
 } FlucaFDStencilPointType;
 
 /* Deferred vector scale reference. Array pointers are borrowed from FlucaFD_Scale's
@@ -105,6 +105,7 @@ typedef struct {
   PetscInt                i, j, k;
   PetscInt                c;
   PetscInt                boundary_face; /* 0=left,1=right,2=down,3=up,4=back,5=front */
+  FlucaFD                 src;           /* FLUCAFD_STENCIL_IB with boundary_face 0: the FLUCAFDIBGHOST whose wall datum this is */
   PetscScalar             v;
   PetscInt                nscales;
   FlucaFDScaleRef         scales[FLUCAFD_MAX_SCALES];
@@ -170,15 +171,15 @@ FLUCA_EXTERN PetscErrorCode FlucaFDSecondOrderTVDSetLimiter(FlucaFD, const char 
 FLUCA_EXTERN PetscErrorCode FlucaFDSecondOrderTVDSetMassFlux(FlucaFD, Vec, PetscInt);
 FLUCA_EXTERN PetscErrorCode FlucaFDSecondOrderTVDSetCurrentSolution(FlucaFD, Vec);
 
-/* FLUCAFDIBFORCING specific */
-FLUCA_EXTERN PetscErrorCode FlucaFDIBForcingCreate(Mesh, DMStagStencilLocation, PetscInt, PetscInt, FlucaFD *);
-FLUCA_EXTERN PetscErrorCode FlucaFDIBForcingSetInterpolationOrder(FlucaFD, PetscInt);
-FLUCA_EXTERN PetscErrorCode FlucaFDIBForcingSetVelocityComponent(FlucaFD, PetscInt);
-
 /* FLUCAFDIBSELECT specific */
 FLUCA_EXTERN PetscErrorCode FlucaFDIBSelectCreate(FlucaFD, FlucaFD, FlucaFD, FlucaFD *);
 FLUCA_EXTERN PetscErrorCode FlucaFDIBSelectSetOperand(FlucaFD, MeshIBPointType, FlucaFD);
 FLUCA_EXTERN PetscErrorCode FlucaFDIBSelectGetOperand(FlucaFD, MeshIBPointType, FlucaFD *);
+
+/* FLUCAFDIBGHOST specific */
+FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostCreate(Mesh, PetscInt, FlucaFD *);
+FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostSetDirichlet(FlucaFD, PetscInt);
+FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostSetNeumann(FlucaFD, FlucaFDBCValueFn *, void *, FlucaFDBCValueFn *, void *);
 
 FLUCA_EXTERN PetscFunctionList FlucaFDList;
 FLUCA_EXTERN PetscErrorCode    FlucaFDRegister(const char[], PetscErrorCode (*)(FlucaFD));

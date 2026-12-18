@@ -11,6 +11,7 @@
 #define FLUCAFD_COEFF_ATOL       1e-10
 #define FLUCAFD_COEFF_RTOL       1e-8
 #define FLUCAFD_TVD_GRAD_TOL     1e-30
+#define FLUCAFD_FD_DOT_STEP      1e-5 /* relative time step of the finite-difference time derivative of boundary values */
 
 FLUCA_EXTERN PetscBool      FlucaFDRegisterAllCalled;
 FLUCA_EXTERN PetscErrorCode FlucaFDRegisterAll(void);
@@ -56,6 +57,9 @@ struct _p_FlucaFD {
   PetscBool           is_last_rank[FLUCAFD_MAX_DIM];
   PetscBool           periodic[FLUCAFD_MAX_DIM];
   PetscInt            stencil_width;
+  PetscInt            gather_width; /* > 0: stencils read input points up to this far from the owned range */
+  DM                  gather_src;   /* input DM gather_dm was built for, cached by FlucaFDGetGatherDM_Internal(); referenced */
+  DM                  gather_dm;    /* box-stencil DM of width gather_width with the dofs of gather_src */
   const PetscScalar **arr_coord[FLUCAFD_MAX_DIM];
   PetscInt            slot_coord_prev, slot_coord_elem;
   FlucaFDTermLink     termlink;
@@ -112,16 +116,13 @@ typedef struct {
   FlucaFDSumOperandLink oplink;
 } FlucaFD_Sum;
 
-typedef struct {
-  PetscInt vel_comp; /* body velocity component imposed on the rows */
-  PetscInt order;    /* interpolation order along grid lines: 1 or 2 */
-} FlucaFD_IBForcing;
-
-#define FLUCAFD_IB_NPOINTTYPES 3 /* MESH_IB_FLUID, MESH_IB_FORCING, MESH_IB_SOLID */
+#define FLUCAFD_IB_NPOINTTYPES 3 /* MESH_IB_FLUID, MESH_IB_GHOST, MESH_IB_SOLID */
 
 typedef struct {
   FlucaFD operand[FLUCAFD_IB_NPOINTTYPES]; /* indexed by MeshIBPointType; referenced; NULL = empty row */
 } FlucaFD_IBSelect;
+
+FLUCA_INTERN PetscErrorCode FlucaFDIBGhostEvaluateDatum_Internal(FlucaFD, PetscReal, PetscInt, PetscInt, PetscInt, PetscBool, PetscScalar *);
 
 FLUCA_EXTERN PetscBool      FlucaFDLimiterRegisterAllCalled;
 FLUCA_EXTERN PetscErrorCode FlucaFDLimiterRegisterAll(void);
@@ -168,6 +169,7 @@ FLUCA_INTERN PetscErrorCode FlucaFDValidateStencilLocation_Internal(DMStagStenci
 FLUCA_INTERN PetscErrorCode FlucaFDUseFaceCoordinate_Internal(DMStagStencilLocation, PetscInt, PetscBool *);
 FLUCA_INTERN PetscErrorCode FlucaFDGetCoordinate_Internal(const PetscScalar **, PetscInt, PetscInt, PetscInt, PetscInt, PetscScalar, PetscScalar, PetscScalar *);
 FLUCA_INTERN PetscErrorCode FlucaFDGetGhostCorners_Internal(FlucaFD, PetscInt, PetscBool, PetscInt *, PetscInt *, PetscInt *);
+FLUCA_INTERN PetscErrorCode FlucaFDGetGatherDM_Internal(FlucaFD, DM, DM *);
 FLUCA_INTERN PetscErrorCode FlucaFDSolveLinearSystem_Internal(PetscInt, PetscScalar[], PetscScalar[], PetscScalar[]);
 FLUCA_INTERN PetscErrorCode FlucaFDAddStencilPoint_Internal(const FlucaFDStencilPoint *, PetscInt *, FlucaFDStencilPoint[]);
 FLUCA_INTERN PetscErrorCode FlucaFDGetBoundaryConditions_Internal(FlucaFD, PetscInt, PetscInt, PetscInt, const FlucaFDBoundaryCondition (**)[2 * FLUCAFD_MAX_DIM]);

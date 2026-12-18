@@ -92,6 +92,29 @@ PetscErrorCode FlucaFDGetStencil(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* The DM through which fd reads its input when its stencils reach beyond the halo of input_dm: a box-stencil DM of
+   width max(fd->gather_width, input_dm stencil width) with the dofs and global layout of input_dm, so a global vector of input_dm is a global vector
+   of it. Cached on fd for the last input_dm; owned by fd. */
+PetscErrorCode FlucaFDGetGatherDM_Internal(FlucaFD fd, DM input_dm, DM *gdm)
+{
+  PetscInt dof[4], width;
+
+  PetscFunctionBegin;
+  PetscCheck(fd->gather_width > 0, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "FlucaFD has no gather width");
+  if (fd->gather_src != input_dm) {
+    PetscCall(DMDestroy(&fd->gather_dm));
+    PetscCall(DMDestroy(&fd->gather_src));
+    PetscCall(DMStagGetDOF(input_dm, &dof[0], &dof[1], &dof[2], &dof[3]));
+    /* Never narrower than input_dm: the ghosted range then covers at least what input_dm's own stencil reads */
+    PetscCall(DMStagGetStencilWidth(input_dm, &width));
+    PetscCall(FlucaDMStagCreateWide_Internal(input_dm, dof, PetscMax(fd->gather_width, width), &fd->gather_dm));
+    PetscCall(PetscObjectReference((PetscObject)input_dm));
+    fd->gather_src = input_dm;
+  }
+  *gdm = fd->gather_dm;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* The output of fd at (i, j, k) for the input x_arr, read through the local indices of input_dm */
 static PetscErrorCode EvaluateRow_Private(FlucaFD fd, PetscReal t, DM input_dm, const PetscScalar x_arr[], PetscInt i, PetscInt j, PetscInt k, PetscBool use_dot_bc, PetscScalar *result)
 {
@@ -140,11 +163,13 @@ static PetscErrorCode FlucaFDApply_Private(FlucaFD fd, PetscReal t, DM input_dm,
   PetscInt           i_start, j_start, k_start, i_end, j_end, k_end;
   PetscInt           i, j, k, ir;
   DMStagStencil      row;
+  DM                 xdm = input_dm;
 
   PetscFunctionBegin;
+  if (fd->gather_width > 0) PetscCall(FlucaFDGetGatherDM_Internal(fd, input_dm, &xdm));
   /* Scatter input to local vector (fills ghost values) */
-  PetscCall(DMGetLocalVector(input_dm, &x_local));
-  PetscCall(DMGlobalToLocal(input_dm, x, INSERT_VALUES, x_local));
+  PetscCall(DMGetLocalVector(xdm, &x_local));
+  PetscCall(DMGlobalToLocal(xdm, x, INSERT_VALUES, x_local));
   PetscCall(VecGetArrayRead(x_local, &x_arr));
 
   /* Prepare local output vector */
@@ -163,7 +188,7 @@ static PetscErrorCode FlucaFDApply_Private(FlucaFD fd, PetscReal t, DM input_dm,
         row.c   = fd->output_c;
         row.loc = fd->output_loc;
         PetscCall(DMStagStencilToIndexLocal(output_dm, fd->dim, 1, &row, &ir));
-        PetscCall(EvaluateRow_Private(fd, t, input_dm, x_arr, i, j, k, use_dot_bc, &y_arr[ir]));
+        PetscCall(EvaluateRow_Private(fd, t, xdm, x_arr, i, j, k, use_dot_bc, &y_arr[ir]));
       }
     }
   }
@@ -172,7 +197,7 @@ static PetscErrorCode FlucaFDApply_Private(FlucaFD fd, PetscReal t, DM input_dm,
   PetscCall(VecRestoreArrayRead(x_local, &x_arr));
   PetscCall(DMLocalToGlobal(output_dm, y_local, ADD_VALUES, y));
   PetscCall(DMRestoreLocalVector(output_dm, &y_local));
-  PetscCall(DMRestoreLocalVector(input_dm, &x_local));
+  PetscCall(DMRestoreLocalVector(xdm, &x_local));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -214,6 +239,7 @@ PetscErrorCode FlucaFDApplyAtPoints(FlucaFD fd, PetscReal t, DM input_dm, Vec x,
   const PetscScalar *x_arr;
   PetscInt           r, d, idx[FLUCAFD_MAX_DIM];
   PetscBool          use_face;
+  DM                 xdm = input_dm;
 
   PetscFunctionBegin;
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
@@ -233,12 +259,13 @@ PetscErrorCode FlucaFDApplyAtPoints(FlucaFD fd, PetscReal t, DM input_dm, Vec x,
       PetscCheck(idx[d] >= fd->xs[d] && idx[d] < fd->xs[d] + fd->xm[d] + (use_face && fd->is_last_rank[d] && !fd->periodic[d] ? 1 : 0), PETSC_COMM_SELF, PETSC_ERR_ARG_OUTOFRANGE, "Row %" PetscInt_FMT " is not locally owned", r);
     }
   }
-  PetscCall(DMGetLocalVector(input_dm, &x_local));
-  PetscCall(DMGlobalToLocal(input_dm, x, INSERT_VALUES, x_local));
+  if (fd->gather_width > 0) PetscCall(FlucaFDGetGatherDM_Internal(fd, input_dm, &xdm));
+  PetscCall(DMGetLocalVector(xdm, &x_local));
+  PetscCall(DMGlobalToLocal(xdm, x, INSERT_VALUES, x_local));
   PetscCall(VecGetArrayRead(x_local, &x_arr));
-  for (r = 0; r < n; ++r) PetscCall(EvaluateRow_Private(fd, t, input_dm, x_arr, rows[r].i, rows[r].j, rows[r].k, PETSC_FALSE, &y[r]));
+  for (r = 0; r < n; ++r) PetscCall(EvaluateRow_Private(fd, t, xdm, x_arr, rows[r].i, rows[r].j, rows[r].k, PETSC_FALSE, &y[r]));
   PetscCall(VecRestoreArrayRead(x_local, &x_arr));
-  PetscCall(DMRestoreLocalVector(input_dm, &x_local));
+  PetscCall(DMRestoreLocalVector(xdm, &x_local));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -253,9 +280,16 @@ static PetscErrorCode GetOperator_Private(FlucaFD fd, DM input_dm, DM output_dm,
   PetscInt            npoints, mat_ncols;
   PetscInt            ir;
   PetscInt            ic[FLUCAFD_MAX_STENCIL_SIZE];
+  DM                  gdm = NULL;
+  ISLocalToGlobalMapping row_map, col_map;
 
   PetscFunctionBegin;
   PetscCheck(fd->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "FlucaFD not setup");
+  if (fd->gather_width > 0) {
+    PetscCall(FlucaFDGetGatherDM_Internal(fd, input_dm, &gdm));
+    PetscCall(DMGetLocalToGlobalMapping(output_dm, &row_map));
+    PetscCall(DMGetLocalToGlobalMapping(gdm, &col_map));
+  }
 
   PetscCall(GetOutputLoopRange_Private(fd, output_dm, &i_start, &j_start, &k_start, &i_end, &j_end, &k_end));
 
@@ -282,8 +316,18 @@ static PetscErrorCode GetOperator_Private(FlucaFD fd, DM input_dm, DM output_dm,
         /* Set matrix values for grid points */
         if (mat_ncols > 0) {
           PetscCall(DMStagStencilToIndexLocal(output_dm, fd->dim, 1, &row, &ir));
-          PetscCall(DMStagStencilToIndexLocal(input_dm, fd->dim, mat_ncols, mat_col, ic));
-          PetscCall(MatSetValuesLocal(op, 1, &ir, mat_ncols, ic, mat_v, ADD_VALUES));
+          if (gdm) {
+            /* Columns beyond the halo of input_dm exist only in gdm: insert in global indices */
+            PetscInt gr;
+
+            PetscCall(DMStagStencilToIndexLocal(gdm, fd->dim, mat_ncols, mat_col, ic));
+            PetscCall(ISLocalToGlobalMappingApply(row_map, 1, &ir, &gr));
+            PetscCall(ISLocalToGlobalMappingApply(col_map, mat_ncols, ic, ic));
+            PetscCall(MatSetValues(op, 1, &gr, mat_ncols, ic, mat_v, ADD_VALUES));
+          } else {
+            PetscCall(DMStagStencilToIndexLocal(input_dm, fd->dim, mat_ncols, mat_col, ic));
+            PetscCall(MatSetValuesLocal(op, 1, &ir, mat_ncols, ic, mat_v, ADD_VALUES));
+          }
         }
       }
     }
