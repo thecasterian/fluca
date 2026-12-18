@@ -286,7 +286,7 @@ PetscCall(NSViewSolution(ns, viewer));
 PetscCall(PetscViewerDestroy(&viewer));
 ```
 
-To write the solution during a run, use `-ns_monitor_solution cgns:out-%d.cgns` (one file per output step; `-ns_monitor_solution_interval <n>` writes every n steps).
+To write the solution during a run, use `-ns_monitor_solution flucacgns:out-%d.cgns` (one file per output step; `-ns_monitor_solution_interval <n>` writes every n steps).
 
 To restart, set up the same problem and call `NSLoadSolution(ns, viewer)` after `NSSetUp` with a CGNS viewer opened in `FILE_MODE_READ`; it loads the last step in the file and restores the step number and time.
 
