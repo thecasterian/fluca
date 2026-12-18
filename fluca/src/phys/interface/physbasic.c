@@ -161,6 +161,6 @@ PetscErrorCode PhysViewFromOptions(Phys phys, PetscObject obj, const char name[]
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(phys, PHYS_CLASSID, 1);
-  PetscCall(FlucaObjectViewFromOptions((PetscObject)phys, obj, name));
+  PetscCall(PetscObjectViewFromOptions((PetscObject)phys, obj, name));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

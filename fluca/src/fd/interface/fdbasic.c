@@ -181,7 +181,7 @@ PetscErrorCode FlucaFDViewFromOptions(FlucaFD fd, PetscObject obj, const char na
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(fd, FLUCAFD_CLASSID, 1);
-  PetscCall(FlucaObjectViewFromOptions((PetscObject)fd, obj, name));
+  PetscCall(PetscObjectViewFromOptions((PetscObject)fd, obj, name));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

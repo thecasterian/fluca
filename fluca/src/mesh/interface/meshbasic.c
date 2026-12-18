@@ -100,7 +100,7 @@ PetscErrorCode MeshViewFromOptions(Mesh mesh, PetscObject obj, const char name[]
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(mesh, MESH_CLASSID, 1);
-  PetscCall(FlucaObjectViewFromOptions((PetscObject)mesh, obj, name));
+  PetscCall(PetscObjectViewFromOptions((PetscObject)mesh, obj, name));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

@@ -100,7 +100,7 @@ PetscErrorCode NSViewSolutionFromOptions(NS ns, PetscObject obj, const char name
   PetscValidHeaderSpecific(ns, NS_CLASSID, 1);
   if (obj) PetscValidHeader(obj, 2);
   prefix = obj ? obj->prefix : ((PetscObject)ns)->prefix;
-  PetscCall(FlucaOptionsCreateViewer(PetscObjectComm((PetscObject)ns), ((PetscObject)ns)->options, prefix, name, &viewer, &format, &flg));
+  PetscCall(PetscOptionsCreateViewer(PetscObjectComm((PetscObject)ns), ((PetscObject)ns)->options, prefix, name, &viewer, &format, &flg));
   if (flg) {
     PetscCall(PetscViewerPushFormat(viewer, format));
     PetscCall(NSViewSolution(ns, viewer));
