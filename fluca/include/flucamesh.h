@@ -28,6 +28,18 @@ FLUCA_EXTERN PetscErrorCode MeshViewFromOptions(Mesh, PetscObject, const char[])
 FLUCA_EXTERN PetscErrorCode MeshLoad(Mesh, PetscViewer);
 FLUCA_EXTERN PetscErrorCode MeshDestroy(Mesh *);
 
+/* Vectors on the mesh. A field is written to and read from CGNS under name, a CGNS data-name identifier (SIDS Appendix
+   A); a field with 2 or 3 components is written as <name>X, <name>Y, <name>Z. */
+typedef struct {
+  const char           *name;
+  DMStagStencilLocation loc;   /* DMSTAG_ELEMENT, or DMSTAG_LEFT for the faces normal to every direction */
+  PetscInt              c0;    /* first component at loc */
+  PetscInt              ncomp; /* 1 to 3 */
+} MeshField;
+
+FLUCA_EXTERN PetscErrorCode MeshCreateGlobalVector(Mesh, PetscInt, const MeshField[], Vec *);
+FLUCA_EXTERN PetscErrorCode MeshVecSetFields(Mesh, Vec, PetscInt, const MeshField[]);
+
 /* MESHCARTESIAN */
 FLUCA_EXTERN PetscErrorCode MeshCartesianCreate(DM, Mesh *);
 
