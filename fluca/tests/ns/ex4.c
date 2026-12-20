@@ -85,10 +85,10 @@ static PetscErrorCode CheckIBRows_Private(NS ns, Mat J)
       }
   for (t = 0; t < 3; ++t) PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s cells: %" PetscInt_FMT "\n", tlabels[t], cnt[t]));
 
-  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_ELEMENT, c_vel, MESH_IB_GHOST, -1, &rows[0], &st));
-  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_ELEMENT, c_vel, MESH_IB_SOLID, -1, &rows[1], &st));
-  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_LEFT, c_U, MESH_IB_SOLID, -1, &rows[2], &st));
-  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, ns->pin_row, &rows[3], &st));
+  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_ELEMENT, c_vel, MESH_IB_GHOST, -1, PETSC_FALSE, &rows[0], &st));
+  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_ELEMENT, c_vel, MESH_IB_SOLID, -1, PETSC_FALSE, &rows[1], &st));
+  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_LEFT, c_U, MESH_IB_SOLID, -1, PETSC_FALSE, &rows[2], &st));
+  PetscCall(NSTestFirstIBRow(mesh, dm, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, ns->pin_row, PETSC_FALSE, &rows[3], &st));
   for (r = 0; r < 4; ++r) {
     PetscCheck(rows[r] >= 0, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "No %s row", labels[r]);
     PetscCall(MatGetRow(J, rows[r], &nc, NULL, NULL));

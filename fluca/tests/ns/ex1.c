@@ -10,7 +10,7 @@ static const char help[] = "Test the pressure null space NS derives from the bou
                            "that replaces it when the mesh has bodies\n"
                            "Options:\n"
                            "  -outflow    : make the right face an outflow face\n"
-                           "  -ib         : add an immersed circle; NS must pin the GHOST pressure cell with the smallest global index\n"
+                           "  -ib         : add an immersed circle; NS must pin the GHOST pressure cell first in (k, j, i) order\n"
                            "  -ib_outside : add a circle outside the domain; NS must keep the null space\n";
 
 /* A PHYSLAMINAR Phys on mesh's DM; every non-periodic side gets a zero-velocity BC, except the right face with outflow */
@@ -100,9 +100,9 @@ int main(int argc, char **argv)
 
     PetscCall(PhysGetSolutionDM(phys, &sdm));
     PetscCall(PhysGetField(phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
-    PetscCall(NSTestFirstIBRow(mesh, sdm, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, -1, &row, &first));
+    PetscCall(NSTestFirstIBRow(mesh, sdm, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, -1, PETSC_TRUE, &row, &first));
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pin: (%" PetscInt_FMT ", %" PetscInt_FMT ")\n", ns->pin.i, ns->pin.j));
-    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pin is the GHOST pressure cell with the smallest global index: %s\n", row == ns->pin_row && first.i == ns->pin.i && first.j == ns->pin.j && first.c == ns->pin.c ? "yes" : "no"));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pin is the GHOST pressure cell first in (k, j, i) order: %s\n", row == ns->pin_row && first.i == ns->pin.i && first.j == ns->pin.j && first.c == ns->pin.c ? "yes" : "no"));
   }
 
   PetscCall(NSDestroy(&ns));

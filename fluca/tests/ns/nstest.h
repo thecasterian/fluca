@@ -91,19 +91,21 @@ static PetscErrorCode NSTestCreatePhys(PetscInt dim, PetscInt N, PetscBool body,
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* The point at (loc, c) of IB point type type with the smallest global index other than exclude, over all ranks:
-   *row is its global index and *st its stencil on every rank; *row = -1 when there is none */
-PETSC_UNUSED static PetscErrorCode NSTestFirstIBRow(Mesh mesh, DM dm, DMStagStencilLocation loc, PetscInt c, MeshIBPointType type, PetscInt exclude, PetscInt *row, DMStagStencil *st)
+/* The point at (loc, c) of IB point type type whose global row is not exclude, first over all ranks by its global row,
+   or by its natural index ordered lexicographically by (k, j, i) when natural: *row is its global row and *st its
+   stencil on every rank; *row = -1 when there is none */
+PETSC_UNUSED static PetscErrorCode NSTestFirstIBRow(Mesh mesh, DM dm, DMStagStencilLocation loc, PetscInt c, MeshIBPointType type, PetscInt exclude, PetscBool natural, PetscInt *row, DMStagStencil *st)
 {
   const DMStagStencilLocation floc[3] = {DMSTAG_LEFT, DMSTAG_DOWN, DMSTAG_BACK};
   ISLocalToGlobalMapping      ltog;
   DMStagStencil               p;
   MeshIBPointType             ptype;
-  PetscInt                    dim, xs[3], xm[3], ex[3], hi[3], idx[3], best[3] = {-1, -1, -1}, i, g, gmin = PETSC_INT_MAX;
+  PetscInt                    dim, N[3], xs[3], xm[3], ex[3], hi[3], idx[3], best[4] = {-1, -1, -1, -1}, i, g, key, kmin = PETSC_INT_MAX;
 
   PetscFunctionBeginUser;
   PetscCall(DMGetDimension(dm, &dim));
   PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
+  PetscCall(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
   PetscCall(DMStagGetCorners(dm, &xs[0], &xs[1], &xs[2], &xm[0], &xm[1], &xm[2], &ex[0], &ex[1], &ex[2]));
   for (i = 0; i < 3; ++i) {
     if (i >= dim) {
@@ -124,17 +126,20 @@ PETSC_UNUSED static PetscErrorCode NSTestFirstIBRow(Mesh mesh, DM dm, DMStagSten
         p.k = idx[2];
         PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &p, &g));
         PetscCall(ISLocalToGlobalMappingApply(ltog, 1, &g, &g));
-        if (g == exclude || g >= gmin) continue;
-        gmin = g;
+        /* Strides N + 1 cover the extra end faces */
+        key = natural ? (idx[2] * (N[1] + 1) + idx[1]) * (N[0] + 1) + idx[0] : g;
+        if (g == exclude || key >= kmin) continue;
+        kmin = key;
         for (i = 0; i < 3; ++i) best[i] = idx[i];
+        best[3] = g;
       }
     }
   }
-  g = gmin;
-  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &gmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)dm)));
-  if (g != gmin) best[0] = best[1] = best[2] = -1;
-  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, best, 3, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)dm)));
-  *row    = gmin == PETSC_INT_MAX ? -1 : gmin;
+  key = kmin;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &kmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)dm)));
+  if (key != kmin) best[0] = best[1] = best[2] = best[3] = -1;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, best, 4, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)dm)));
+  *row    = best[3];
   st->loc = loc;
   st->c   = c;
   st->i   = best[0];

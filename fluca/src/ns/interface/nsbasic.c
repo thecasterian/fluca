@@ -213,59 +213,64 @@ static PetscErrorCode CreateNullSpace_Private(NS ns)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* With bodies (has_ib), the pinned row: the GHOST pressure cell with the smallest global index. pin and pin_row are
-   set on every rank, pin_owned on the rank that owns the row. */
+/* With bodies (has_ib), the pinned row: the GHOST pressure cell first in the natural order, lexicographic by (k, j, i)
+   with i fastest, so that the choice does not depend on the rank count. pin and pin_row are set on every rank,
+   pin_owned on the rank that owns the row. */
 static PetscErrorCode SetPin_Private(NS ns)
 {
   ISLocalToGlobalMapping ltog;
-  PetscInt               dim, c_p, n, r, xs, ys, zs, xm, ym, zm, i, j, k, g, lmin = PETSC_INT_MAX, ijk[3] = {-1, -1, -1};
-  PetscInt              *rows;
+  MeshIBPointType        type;
+  PetscInt               dim, c_p, N[3], xs, ys, zs, xm, ym, zm, i, j, k, key, kmin = PETSC_INT_MAX, best[4] = {-1, -1, -1, -1};
   DMStagStencil          st;
   DM                     dm;
+  Mesh                   mesh;
 
   PetscFunctionBegin;
   if (!ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
   PetscCall(DMGetDimension(dm, &dim));
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
-  PetscCall(NSGetIBRows_Internal(ns, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, &n, &rows));
-  for (r = 0; r < n; ++r) lmin = PetscMin(lmin, rows[r]);
-  PetscCall(PetscFree(rows));
-  ns->pin_row = lmin;
-  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &ns->pin_row, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)ns)));
-  ns->pin_owned = lmin == ns->pin_row;
-  /* The owner finds the stencil of its row and shares it */
-  if (ns->pin_owned) {
-    PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
-    PetscCall(DMStagGetCorners(dm, &xs, &ys, &zs, &xm, &ym, &zm, NULL, NULL, NULL));
-    if (dim < 3) {
-      zs = 0;
-      zm = 1;
-    }
-    st.loc = DMSTAG_ELEMENT;
-    st.c   = c_p;
-    for (k = zs; k < zs + zm; ++k) {
-      for (j = ys; j < ys + ym; ++j) {
-        for (i = xs; i < xs + xm; ++i) {
-          st.i = i;
-          st.j = j;
-          st.k = k;
-          PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &st, &g));
-          PetscCall(ISLocalToGlobalMappingApply(ltog, 1, &g, &g));
-          if (g != ns->pin_row) continue;
-          ijk[0] = i;
-          ijk[1] = j;
-          ijk[2] = k;
-        }
+  PetscCall(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+  PetscCall(DMStagGetCorners(dm, &xs, &ys, &zs, &xm, &ym, &zm, NULL, NULL, NULL));
+  if (dim < 3) {
+    zs = 0;
+    zm = 1;
+  }
+  for (k = zs; k < zs + zm; ++k) {
+    for (j = ys; j < ys + ym; ++j) {
+      for (i = xs; i < xs + xm; ++i) {
+        PetscCall(MeshGetIBPointType(mesh, DMSTAG_ELEMENT, i, j, k, &type));
+        if (type != MESH_IB_GHOST) continue;
+        key = (k * N[1] + j) * N[0] + i;
+        if (key >= kmin) continue;
+        kmin    = key;
+        best[0] = i;
+        best[1] = j;
+        best[2] = k;
       }
     }
   }
-  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, ijk, 3, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)ns)));
-  ns->pin.loc = DMSTAG_ELEMENT;
-  ns->pin.c   = c_p;
-  ns->pin.i   = ijk[0];
-  ns->pin.j   = ijk[1];
-  ns->pin.k   = ijk[2];
+  key = kmin;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &kmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)ns)));
+  ns->pin_owned = key == kmin;
+  st.loc        = DMSTAG_ELEMENT;
+  st.c          = c_p;
+  if (ns->pin_owned) {
+    st.i = best[0];
+    st.j = best[1];
+    st.k = best[2];
+    PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
+    PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &st, &best[3]));
+    PetscCall(ISLocalToGlobalMappingApply(ltog, 1, &best[3], &best[3]));
+  } else best[0] = best[1] = best[2] = -1;
+  /* Only the owner has entries >= 0 */
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, best, 4, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)ns)));
+  st.i        = best[0];
+  st.j        = best[1];
+  st.k        = best[2];
+  ns->pin     = st;
+  ns->pin_row = best[3];
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
