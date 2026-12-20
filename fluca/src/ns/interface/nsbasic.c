@@ -347,6 +347,7 @@ PetscErrorCode NSSetUp(NS ns)
     PetscCall(NSGetField(ns, PHYS_FIELD_FACE_VELOCITY, &is_U));
     PetscCall(NSGetField(ns, PHYS_FIELD_PRESSURE, &is_p));
     PetscCall(PCABFSetFieldIS(pc, is_vel, is_U, is_p));
+    if (ns->has_ib) PetscCall(PCABFSetVelocityExtension(pc, ns->Ev));
   }
 
   PetscCall(PetscLogEventEnd(NS_SetUp, (PetscObject)ns, 0, 0, 0));

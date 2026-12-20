@@ -77,6 +77,7 @@ FLUCA_EXTERN PetscErrorCode    NSRegister(const char[], PetscErrorCode (*)(NS));
 
 FLUCA_EXTERN PetscErrorCode PCABFSetFieldIS(PC, IS, IS, IS);
 FLUCA_EXTERN PetscErrorCode PCABFGetSubKSPs(PC, KSP *, KSP *);
+FLUCA_EXTERN PetscErrorCode PCABFSetVelocityExtension(PC, Mat);
 
 typedef enum {
   PC_ABF_AINV_ID,
