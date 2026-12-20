@@ -239,19 +239,159 @@ static PetscErrorCode RecordOutflowFaces_Private(NS ns, FlucaFD Gst)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* Global indices of the locally owned points at (loc, c) whose IB point type is type; *rows from PetscMalloc1 */
+PetscErrorCode NSGetIBRows_Internal(NS ns, DMStagStencilLocation loc, PetscInt c, MeshIBPointType type, PetscInt *n, PetscInt **rows)
+{
+  ISLocalToGlobalMapping ltog;
+  DMStagStencil          st;
+  MeshIBPointType        ptype;
+  PetscInt               dim, xs[3], xm[3], ex[3], hi[3], idx[3], i, p, cnt;
+  DM                     dm;
+  Mesh                   mesh;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
+  PetscCall(DMStagGetCorners(dm, &xs[0], &xs[1], &xs[2], &xm[0], &xm[1], &xm[2], &ex[0], &ex[1], &ex[2]));
+  for (i = 0; i < 3; ++i) {
+    if (i >= dim) {
+      xs[i] = 0;
+      xm[i] = 1;
+    }
+    /* A face location owns the extra face at the end of the domain in its normal direction */
+    hi[i] = xs[i] + xm[i] + (i < dim && loc == face_loc[i] ? ex[i] : 0);
+  }
+  st.loc = loc;
+  st.c   = c;
+  *rows  = NULL;
+  /* Two passes: count, then fill */
+  for (p = 0; p < 2; ++p) {
+    cnt = 0;
+    for (idx[2] = xs[2]; idx[2] < hi[2]; ++idx[2]) {
+      for (idx[1] = xs[1]; idx[1] < hi[1]; ++idx[1]) {
+        for (idx[0] = xs[0]; idx[0] < hi[0]; ++idx[0]) {
+          PetscCall(MeshGetIBPointType(mesh, loc, idx[0], idx[1], idx[2], &ptype));
+          if (ptype != type) continue;
+          if (p == 1) {
+            st.i = idx[0];
+            st.j = idx[1];
+            st.k = idx[2];
+            PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &st, &(*rows)[cnt]));
+          }
+          ++cnt;
+        }
+      }
+    }
+    if (p == 0) PetscCall(PetscMalloc1(cnt, rows));
+  }
+  PetscCall(ISLocalToGlobalMappingApply(ltog, cnt, *rows, *rows));
+  *n = cnt;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The ghost-cell IB operators, when the Mesh has bodies and at least one GHOST cell exists (has_ib). Each
+   FLUCAFDIBSELECT is outermost, with its operands set up first and the velocity BCs on its velocity operands. Ev is the
+   assembled velocity extension; FlucaFDGetOperator() skips the wall data, so it is the linear part. */
+static PetscErrorCode CreateIBOperators_Private(NS ns)
+{
+  PetscInt  dim, c_vel, c_p, nb, nghost, d;
+  PetscInt *rows;
+  FlucaFD   ident, mG, IminusG, ops[2];
+  NS_FDList lext;
+  DM        dm;
+  Mesh      mesh;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
+  PetscCall(MeshGetNumBodies(mesh, &nb));
+  if (!nb) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_VELOCITY, NULL, &c_vel, NULL));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
+  PetscCall(NSGetIBRows_Internal(ns, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, &nghost, &rows));
+  PetscCall(PetscFree(rows));
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &nghost, 1, MPIU_INT, MPI_SUM, PetscObjectComm((PetscObject)ns)));
+  ns->has_ib = nghost > 0;
+  if (!ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
+
+  /* Velocity: G_D,d with the body velocity component d as its wall value */
+  for (d = 0; d < dim; ++d) {
+    PetscCall(FlucaFDDerivativeCreate(mesh, FLUCAFD_X, 0, 1, DMSTAG_ELEMENT, c_vel + d, DMSTAG_ELEMENT, c_vel + d, &ident));
+    PetscCall(NSSetVelocityBCs_Internal(ns, ident, d));
+    PetscCall(FlucaFDSetUp(ident));
+    PetscCall(FlucaFDIBGhostCreate(mesh, c_vel + d, &ns->fd_ibghost_v[d]));
+    PetscCall(FlucaFDIBGhostSetDirichlet(ns->fd_ibghost_v[d], d));
+    PetscCall(NSSetVelocityBCs_Internal(ns, ns->fd_ibghost_v[d], d));
+    PetscCall(FlucaFDSetUp(ns->fd_ibghost_v[d]));
+    PetscCall(FlucaFDScaleCreateConstant(ns->fd_ibghost_v[d], -1., &mG));
+    PetscCall(NSSetVelocityBCs_Internal(ns, mG, d));
+    PetscCall(FlucaFDSetUp(mG));
+    PetscCall(FlucaFDIBSelectCreate(ident, ns->fd_ibghost_v[d], NULL, &ns->fd_ext_v[d]));
+    PetscCall(FlucaFDSetUp(ns->fd_ext_v[d]));
+    PetscCall(FlucaFDIBSelectCreate(NULL, mG, NULL, &ns->fd_ibrows_v[d]));
+    PetscCall(FlucaFDSetUp(ns->fd_ibrows_v[d]));
+    PetscCall(FlucaFDIBSelectCreate(ident, NULL, NULL, &ns->fd_fluid_v[d]));
+    PetscCall(FlucaFDSetUp(ns->fd_fluid_v[d]));
+    PetscCall(FlucaFDDestroy(&mG));
+    PetscCall(FlucaFDDestroy(&ident));
+  }
+
+  /* Pressure: G_N with a zero wall value; I_p - G_N gives the ghost pressure rows */
+  PetscCall(FlucaFDDerivativeCreate(mesh, FLUCAFD_X, 0, 1, DMSTAG_ELEMENT, c_p, DMSTAG_ELEMENT, c_p, &ident));
+  PetscCall(FlucaFDSetUp(ident));
+  PetscCall(FlucaFDIBGhostCreate(mesh, c_p, &ns->fd_ibghost_p));
+  PetscCall(FlucaFDIBGhostSetNeumann(ns->fd_ibghost_p, NULL, NULL, NULL, NULL));
+  PetscCall(FlucaFDSetUp(ns->fd_ibghost_p));
+  PetscCall(FlucaFDScaleCreateConstant(ns->fd_ibghost_p, -1., &mG));
+  PetscCall(FlucaFDSetUp(mG));
+  ops[0] = ident;
+  ops[1] = mG;
+  PetscCall(FlucaFDSumCreate(2, ops, &IminusG));
+  PetscCall(FlucaFDSetUp(IminusG));
+  PetscCall(FlucaFDIBSelectCreate(ident, ns->fd_ibghost_p, NULL, &ns->fd_ext_p));
+  PetscCall(FlucaFDSetUp(ns->fd_ext_p));
+  PetscCall(FlucaFDIBSelectCreate(NULL, IminusG, NULL, &ns->fd_ibrows_p));
+  PetscCall(FlucaFDSetUp(ns->fd_ibrows_p));
+  PetscCall(FlucaFDIBSelectCreate(ns->fd_D, IminusG, ident, &ns->fd_D_ib));
+  PetscCall(FlucaFDSetUp(ns->fd_D_ib));
+  PetscCall(FlucaFDDestroy(&IminusG));
+  PetscCall(FlucaFDDestroy(&mG));
+  PetscCall(FlucaFDDestroy(&ident));
+
+  /* Face rows: -T at FLUID faces only */
+  for (d = 0; d < dim; ++d) {
+    PetscCall(FlucaFDIBSelectCreate(ns->fd_negT[d], NULL, NULL, &ns->fd_negT_ib[d]));
+    PetscCall(FlucaFDSetUp(ns->fd_negT_ib[d]));
+  }
+
+  lext.n   = dim;
+  lext.fds = ns->fd_ext_v;
+  PetscCall(NSCreateMatrix_Internal(ns, FillFDListPattern_Private, &lext, &ns->Ev));
+  for (d = 0; d < dim; ++d) PetscCall(FlucaFDGetOperator(ns->fd_ext_v[d], dm, dm, ns->Ev));
+  PetscCall(MatAssemblyBegin(ns->Ev, MAT_FINAL_ASSEMBLY));
+  PetscCall(MatAssemblyEnd(ns->Ev, MAT_FINAL_ASSEMBLY));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* -R = (-T) G_c + G^st as an explicit matrix. G^st is the face-normal pressure derivative with a
    homogeneous Neumann BC on every velocity face, so its boundary-face rows are empty; the two-point
    -T has empty boundary-face rows too (its whole weight is on the boundary datum).
    On outflow faces G^st has the Dirichlet condition p'_b = 0: the closure is affine in p'_b, so the part a_b p'_b,
    which carries mu, is added by the type outside negR, which stays free of mu. -T is fd_negT, the interpolation of the
    velocity with its closures, since Rhie-Chow interpolates u + (dt/rho) G_c p'; on outflow faces its value operator
-   reads the tangential components of G_c p'. */
+   reads the tangential components of G_c p'.
+   With bodies (has_ib), -R = (-T) Ev G_c + G^st: the corrected velocity is extended into the GHOST cells by the linear
+   part of the velocity extension, so its wall condition does not depend on p'. The rows of SOLID faces are empty. */
 static PetscErrorCode CreateNegR_Private(NS ns)
 {
   FlucaFDBoundaryCondition pbcs[PHYS_MAX_FACES] = {{0}};
   PhysBC                   bc;
-  PetscInt                 dim, c_p, c_U, e, f;
-  Mat                      negTmat, Gmat, Gstmat;
+  PetscInt                 dim, c_p, c_U, e, f, n;
+  PetscInt                *rows;
+  Mat                      negTmat, Gmat, Gstmat, EG;
   FlucaFD                  Gst[PHYS_MAX_DIM];
   NS_FDList                lnegT, lG, lGst;
   DM                       dm;
@@ -300,8 +440,17 @@ static PetscErrorCode CreateNegR_Private(NS ns)
   PetscCall(MatAssemblyEnd(Gmat, MAT_FINAL_ASSEMBLY));
   PetscCall(MatAssemblyBegin(Gstmat, MAT_FINAL_ASSEMBLY));
   PetscCall(MatAssemblyEnd(Gstmat, MAT_FINAL_ASSEMBLY));
-  PetscCall(MatMatMult(negTmat, Gmat, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &ns->negR));
+  if (ns->has_ib) {
+    PetscCall(MatMatMult(ns->Ev, Gmat, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &EG));
+    PetscCall(MatMatMult(negTmat, EG, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &ns->negR));
+    PetscCall(MatDestroy(&EG));
+  } else PetscCall(MatMatMult(negTmat, Gmat, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &ns->negR));
   PetscCall(MatAXPY(ns->negR, 1., Gstmat, DIFFERENT_NONZERO_PATTERN));
+  for (e = 0; ns->has_ib && e < dim; e++) {
+    PetscCall(NSGetIBRows_Internal(ns, face_loc[e], c_U, MESH_IB_SOLID, &n, &rows));
+    PetscCall(MatZeroRows(ns->negR, n, rows, 0., NULL, NULL));
+    PetscCall(PetscFree(rows));
+  }
   /* Drop the explicit zeros of the patterns and the entries that cancel, so negR holds its true stencil */
   PetscCall(MatEliminateZeros(ns->negR, PETSC_FALSE));
   PetscCall(MatDestroy(&Gstmat));
@@ -379,6 +528,7 @@ PetscErrorCode NSSetUpSpatialOperators_Internal(NS ns)
   PetscCall(FlucaFDSetUp(ns->fd_D));
   for (e = 0; e < dim; e++) PetscCall(FlucaFDDestroy(&ops[e]));
 
+  PetscCall(CreateIBOperators_Private(ns));
   PetscCall(CreateNegR_Private(ns));
 
   PetscCall(DMCreateGlobalVector(dm, &ns->zero));
@@ -396,7 +546,18 @@ PetscErrorCode NSDestroySpatialOperators_Internal(NS ns)
     PetscCall(FlucaFDDestroy(&ns->fd_laplacian[d]));
     PetscCall(FlucaFDDestroy(&ns->fd_grad_p[d]));
     PetscCall(FlucaFDDestroy(&ns->fd_negT[d]));
+    PetscCall(FlucaFDDestroy(&ns->fd_ibghost_v[d]));
+    PetscCall(FlucaFDDestroy(&ns->fd_ext_v[d]));
+    PetscCall(FlucaFDDestroy(&ns->fd_ibrows_v[d]));
+    PetscCall(FlucaFDDestroy(&ns->fd_fluid_v[d]));
+    PetscCall(FlucaFDDestroy(&ns->fd_negT_ib[d]));
   }
+  PetscCall(FlucaFDDestroy(&ns->fd_ibghost_p));
+  PetscCall(FlucaFDDestroy(&ns->fd_ext_p));
+  PetscCall(FlucaFDDestroy(&ns->fd_ibrows_p));
+  PetscCall(FlucaFDDestroy(&ns->fd_D_ib));
+  PetscCall(MatDestroy(&ns->Ev));
+  ns->has_ib = PETSC_FALSE;
   PetscCall(FlucaFDDestroy(&ns->fd_D));
   PetscCall(FlucaFDDestroy(&ns->fd_outflow_div));
   PetscCall(PetscFree2(ns->outflow_faces, ns->outflow_ab));

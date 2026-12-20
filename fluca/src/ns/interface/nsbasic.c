@@ -39,6 +39,7 @@ PetscErrorCode NSCreate(MPI_Comm comm, NS *ns)
   n->x                 = NULL;
   n->nullspace         = NULL;
   n->outflow_dir       = -1;
+  n->pin_row           = -1;
   n->errorifstepfailed = PETSC_TRUE;
   n->reason            = NS_CONVERGED_ITERATING;
   n->setupcalled       = PETSC_FALSE;
@@ -163,6 +164,28 @@ static PetscErrorCode GetOutflowDirection_Private(NS ns, PetscInt *dir)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* With immersed bodies: no outflow face yet, and at least MESH_IB_GATHER_WIDTH (5) cells per rank in every direction,
+   the reach of the ghost-cell fit */
+static PetscErrorCode CheckBodies_Private(NS ns)
+{
+  PetscInt dim, nb, xm[3], d, mmin = PETSC_INT_MAX;
+  DM       dm;
+  Mesh     mesh;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
+  PetscCall(MeshGetNumBodies(mesh, &nb));
+  if (!nb) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCheck(ns->outflow_dir < 0, PetscObjectComm((PetscObject)ns), PETSC_ERR_SUP, "NS does not support immersed bodies with an outflow boundary yet");
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMStagGetCorners(dm, NULL, NULL, NULL, &xm[0], &xm[1], &xm[2], NULL, NULL, NULL));
+  for (d = 0; d < dim; ++d) mmin = PetscMin(mmin, xm[d]);
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &mmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)ns)));
+  PetscCheck(mmin >= 5, PetscObjectComm((PetscObject)ns), PETSC_ERR_ARG_SIZ, "Immersed bodies need at least 5 cells per rank in every direction (IB gather width 5)");
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* The pressure null space from the boundary condition types. Velocity boundaries and periodic directions do not
    prescribe the pressure, so without an outflow face the pressure is determined up to a constant and the null space
    is the constant pressure. An outflow face prescribes it, and there is no null space. */
@@ -227,6 +250,7 @@ PetscErrorCode NSSetUp(NS ns)
   PetscCheck(sw >= 2, PetscObjectComm((PetscObject)ns), PETSC_ERR_ARG_OUTOFRANGE, "NS requires a base DM stencil width of at least 2, got %" PetscInt_FMT, sw);
 
   PetscCall(GetOutflowDirection_Private(ns, &ns->outflow_dir));
+  PetscCall(CheckBodies_Private(ns));
   PetscCall(CreateNullSpace_Private(ns));
   PetscCall(NSSetUpSpatialOperators_Internal(ns));
 

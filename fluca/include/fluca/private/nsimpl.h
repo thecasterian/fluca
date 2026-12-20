@@ -74,6 +74,22 @@ struct _p_NS {
   PetscScalar   *outflow_ab;                               /* weight a_b of the boundary value p'_b in the G^st row of each */
   Vec            zero;                                     /* evaluates the boundary (affine) part of an operator */
 
+  /* Immersed boundary, built by NSSetUpSpatialOperators_Internal(); NULL/0 without bodies ------- */
+  PetscBool     has_ib;                     /* the Mesh has bodies and at least one GHOST cell exists */
+  FlucaFD       fd_ibghost_v[PHYS_MAX_DIM]; /* G_D,d: Dirichlet IBGHOST for velocity component d */
+  FlucaFD       fd_ibghost_p;               /* G_N: Neumann IBGHOST for pressure, zero wall value */
+  FlucaFD       fd_ext_v[PHYS_MAX_DIM];     /* Sel(I_d, G_D,d, NULL): velocity extension */
+  FlucaFD       fd_ext_p;                   /* Sel(I_p, G_N, NULL): pressure extension */
+  FlucaFD       fd_ibrows_v[PHYS_MAX_DIM];  /* Sel(NULL, Scale(-1, G_D,d), NULL): ghost part of velocity rows */
+  FlucaFD       fd_ibrows_p;                /* Sel(NULL, Sum(I_p, Scale(-1, G_N)), NULL): ghost pressure rows */
+  FlucaFD       fd_fluid_v[PHYS_MAX_DIM];   /* Sel(I_d, NULL, NULL): fluid-row mask for u^n */
+  FlucaFD       fd_negT_ib[PHYS_MAX_DIM];   /* Sel(fd_negT[e], NULL, NULL) on faces */
+  FlucaFD       fd_D_ib;                    /* Sel(fd_D, Sum(I_p, Scale(-1, G_N)), I_p) */
+  Mat           Ev;                         /* assembled fd_ext_v over all d (linear part), solution DM */
+  DMStagStencil pin;                        /* pinned GHOST pressure cell */
+  PetscInt      pin_row;                    /* its global row; -1 without IB */
+  PetscBool     pin_owned;                  /* this rank owns pin_row */
+
   /* Solver --------------------------------------------------------------- */
   SNES         snes;      /* non-linear solver */
   Mat          J;         /* AIJ with the pattern of ops->jacobianpattern (entries that scales or TVD limiters may fill, whatever their current values) */
@@ -99,6 +115,7 @@ FLUCA_INTERN PetscErrorCode NSSetUpSpatialOperators_Internal(NS);
 FLUCA_INTERN PetscErrorCode NSDestroySpatialOperators_Internal(NS);
 FLUCA_INTERN PetscErrorCode NSSetVelocityBCs_Internal(NS, FlucaFD, PetscInt);
 FLUCA_INTERN PetscErrorCode NSCreateMatrix_Internal(NS, PetscErrorCode (*)(NS, Mat, void *), void *, Mat *);
+FLUCA_INTERN PetscErrorCode NSGetIBRows_Internal(NS, DMStagStencilLocation, PetscInt, MeshIBPointType, PetscInt *, PetscInt **);
 
 /* Defined in interface/nsmon.c */
 FLUCA_INTERN PetscErrorCode NSMonitorSolutionSetUp_Internal(NS, PetscViewerAndFormat *);
