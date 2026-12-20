@@ -2,10 +2,16 @@
 #include <flucaphys.h>
 #include <flucasys.h>
 #include <petscdmstag.h>
+#include <fluca/private/nsimpl.h>
 
-static const char help[] = "Test the pressure null space NS derives from the boundary condition types\n"
+#include "nstest.h"
+
+static const char help[] = "Test the pressure null space NS derives from the boundary condition types, and the pressure pin\n"
+                           "that replaces it when the mesh has bodies\n"
                            "Options:\n"
-                           "  -outflow : make the right face an outflow face\n";
+                           "  -outflow    : make the right face an outflow face\n"
+                           "  -ib         : add an immersed circle; NS must pin the GHOST pressure cell with the smallest global index\n"
+                           "  -ib_outside : add a circle outside the domain; NS must keep the null space\n";
 
 /* A PHYSLAMINAR Phys on mesh's DM; every non-periodic side gets a zero-velocity BC, except the right face with outflow */
 static PetscErrorCode CreatePhys_Private(Mesh mesh, PetscBool outflow, Phys *phys)
@@ -47,21 +53,26 @@ int main(int argc, char **argv)
   Vec          sub;
   PetscReal    nrm, vmin, vmax;
   const char  *names[3] = {PHYS_FIELD_VELOCITY, PHYS_FIELD_FACE_VELOCITY, PHYS_FIELD_PRESSURE};
-  PetscBool    outflow  = PETSC_FALSE;
+  PetscBool    outflow = PETSC_FALSE, ib = PETSC_FALSE, ib_outside = PETSC_FALSE;
 
   PetscFunctionBeginUser;
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
   PetscCall(PetscOptionsGetBool(NULL, NULL, "-outflow", &outflow, NULL));
-  PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 4, 4, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, &dm));
-  PetscCall(DMSetFromOptions(dm));
-  PetscCall(DMSetUp(dm));
-  PetscCall(DMStagSetUniformCoordinatesProduct(dm, 0., 1., 0., 1., 0., 0.));
+  PetscCall(PetscOptionsGetBool(NULL, NULL, "-ib", &ib, NULL));
+  PetscCall(PetscOptionsGetBool(NULL, NULL, "-ib_outside", &ib_outside, NULL));
+  if (ib || ib_outside) PetscCall(NSTestCreatePhys(2, 16, PETSC_TRUE, ib_outside, 1., PETSC_FALSE, &dm, &mesh, &phys));
+  else {
+    PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 4, 4, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, &dm));
+    PetscCall(DMSetFromOptions(dm));
+    PetscCall(DMSetUp(dm));
+    PetscCall(DMStagSetUniformCoordinatesProduct(dm, 0., 1., 0., 1., 0., 0.));
 
-  PetscCall(MeshCartesianCreate(dm, &mesh));
-  PetscCall(MeshSetFromOptions(mesh));
-  PetscCall(MeshSetUp(mesh));
+    PetscCall(MeshCartesianCreate(dm, &mesh));
+    PetscCall(MeshSetFromOptions(mesh));
+    PetscCall(MeshSetUp(mesh));
 
-  PetscCall(CreatePhys_Private(mesh, outflow, &phys));
+    PetscCall(CreatePhys_Private(mesh, outflow, &phys));
+  }
   PetscCall(NSCreate(PETSC_COMM_WORLD, &ns));
   PetscCall(NSSetPhys(ns, phys));
   PetscCall(NSSetFromOptions(ns));
@@ -81,6 +92,17 @@ int main(int argc, char **argv)
     PetscCall(VecMax(sub, NULL, &vmax));
     PetscCall(VecRestoreSubVector(vecs[0], is, &sub));
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "%s: norm %g, min %g, max %g\n", names[k], (double)nrm, (double)vmin, (double)vmax));
+  }
+  if (ns->pin_row >= 0) {
+    DM            sdm;
+    DMStagStencil first;
+    PetscInt      c_p, row;
+
+    PetscCall(PhysGetSolutionDM(phys, &sdm));
+    PetscCall(PhysGetField(phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
+    PetscCall(NSTestFirstIBRow(mesh, sdm, DMSTAG_ELEMENT, c_p, MESH_IB_GHOST, -1, &row, &first));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pin: (%" PetscInt_FMT ", %" PetscInt_FMT ")\n", ns->pin.i, ns->pin.j));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "pin is the GHOST pressure cell with the smallest global index: %s\n", row == ns->pin_row && first.i == ns->pin.i && first.j == ns->pin.j && first.c == ns->pin.c ? "yes" : "no"));
   }
 
   PetscCall(NSDestroy(&ns));
@@ -106,5 +128,15 @@ int main(int argc, char **argv)
     suffix: outflow
     nsize: 1
     args: -outflow
+
+  test:
+    suffix: ib
+    nsize: 1
+    args: -ib
+
+  test:
+    suffix: ib_outside
+    nsize: 1
+    args: -ib_outside
 
 TEST*/

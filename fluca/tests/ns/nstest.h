@@ -90,3 +90,55 @@ static PetscErrorCode NSTestCreatePhys(PetscInt dim, PetscInt N, PetscBool body,
   for (f = 0; f < 2 * dim; ++f) PetscCall(PhysSetBoundaryCondition(*phys, f, wall));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+/* The point at (loc, c) of IB point type type with the smallest global index other than exclude, over all ranks:
+   *row is its global index and *st its stencil on every rank; *row = -1 when there is none */
+PETSC_UNUSED static PetscErrorCode NSTestFirstIBRow(Mesh mesh, DM dm, DMStagStencilLocation loc, PetscInt c, MeshIBPointType type, PetscInt exclude, PetscInt *row, DMStagStencil *st)
+{
+  const DMStagStencilLocation floc[3] = {DMSTAG_LEFT, DMSTAG_DOWN, DMSTAG_BACK};
+  ISLocalToGlobalMapping      ltog;
+  DMStagStencil               p;
+  MeshIBPointType             ptype;
+  PetscInt                    dim, xs[3], xm[3], ex[3], hi[3], idx[3], best[3] = {-1, -1, -1}, i, g, gmin = PETSC_INT_MAX;
+
+  PetscFunctionBeginUser;
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
+  PetscCall(DMStagGetCorners(dm, &xs[0], &xs[1], &xs[2], &xm[0], &xm[1], &xm[2], &ex[0], &ex[1], &ex[2]));
+  for (i = 0; i < 3; ++i) {
+    if (i >= dim) {
+      xs[i] = 0;
+      xm[i] = 1;
+    }
+    hi[i] = xs[i] + xm[i] + (i < dim && loc == floc[i] ? ex[i] : 0);
+  }
+  p.loc = loc;
+  p.c   = c;
+  for (idx[2] = xs[2]; idx[2] < hi[2]; ++idx[2]) {
+    for (idx[1] = xs[1]; idx[1] < hi[1]; ++idx[1]) {
+      for (idx[0] = xs[0]; idx[0] < hi[0]; ++idx[0]) {
+        PetscCall(MeshGetIBPointType(mesh, loc, idx[0], idx[1], idx[2], &ptype));
+        if (ptype != type) continue;
+        p.i = idx[0];
+        p.j = idx[1];
+        p.k = idx[2];
+        PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &p, &g));
+        PetscCall(ISLocalToGlobalMappingApply(ltog, 1, &g, &g));
+        if (g == exclude || g >= gmin) continue;
+        gmin = g;
+        for (i = 0; i < 3; ++i) best[i] = idx[i];
+      }
+    }
+  }
+  g = gmin;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &gmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)dm)));
+  if (g != gmin) best[0] = best[1] = best[2] = -1;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, best, 3, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)dm)));
+  *row    = gmin == PETSC_INT_MAX ? -1 : gmin;
+  st->loc = loc;
+  st->c   = c;
+  st->i   = best[0];
+  st->j   = best[1];
+  st->k   = best[2];
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
