@@ -1,0 +1,7 @@
+ghost velocity rows: ok
+ghost velocity rows differ from those at t: ok
+ghost pressure rows: ok
+pinned and solid rows: ok
+far fluid velocity rows: ok
+extension: ok
+extension without body: ok

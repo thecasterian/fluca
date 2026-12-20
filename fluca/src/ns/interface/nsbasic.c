@@ -411,12 +411,22 @@ PetscErrorCode NSFormJacobian(NS ns, Vec x, Mat J)
 
 PetscErrorCode NSFormFunction(NS ns, Vec x, Vec f)
 {
+  PetscScalar *arr;
+  PetscInt     rstart;
+
   PetscFunctionBegin;
   PetscValidHeaderSpecific(ns, NS_CLASSID, 1);
   if (x) PetscValidHeaderSpecific(x, VEC_CLASSID, 2);
   PetscValidHeaderSpecific(f, VEC_CLASSID, 3);
   PetscCall(PetscLogEventBegin(NS_FormFunction, ns, x, f, NULL));
   PetscUseTypeMethod(ns, formfunction, x, f);
+  /* With bodies, the pinned GHOST pressure row is p'_k = 0, matching NSFormJacobian() */
+  if (ns->pin_owned) {
+    PetscCall(VecGetOwnershipRange(f, &rstart, NULL));
+    PetscCall(VecGetArray(f, &arr));
+    arr[ns->pin_row - rstart] = 0.;
+    PetscCall(VecRestoreArray(f, &arr));
+  }
   PetscCall(PetscLogEventEnd(NS_FormFunction, ns, x, f, NULL));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

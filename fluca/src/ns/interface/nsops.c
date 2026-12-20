@@ -291,6 +291,38 @@ PetscErrorCode NSGetIBRows_Internal(NS ns, DMStagStencilLocation loc, PetscInt c
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* With bodies (has_ib), overwrite the cell velocity and pressure entries of the state X by the extension of its FLUID
+   values: GHOST entries become fd_ext_v[d] X at ns->t (wall data included) and fd_ext_p X, SOLID entries zero, FLUID
+   entries are kept. Face entries are untouched. The extension reads X only, so the order of the points does not matter.
+   No-op without has_ib. */
+PetscErrorCode NSIBExtendState_Internal(NS ns, Vec X)
+{
+  const char *fields[2] = {PHYS_FIELD_VELOCITY, PHYS_FIELD_PRESSURE};
+  PetscInt    dim, d, k;
+  Vec         ext, xs, es;
+  IS          is;
+  DM          dm;
+
+  PetscFunctionBegin;
+  if (!ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(DMGetGlobalVector(dm, &ext));
+  PetscCall(VecZeroEntries(ext));
+  for (d = 0; d < dim; ++d) PetscCall(FlucaFDApply(ns->fd_ext_v[d], ns->t, dm, dm, X, ext));
+  PetscCall(FlucaFDApply(ns->fd_ext_p, ns->t, dm, dm, X, ext));
+  for (k = 0; k < 2; ++k) {
+    PetscCall(NSGetField(ns, fields[k], &is));
+    PetscCall(VecGetSubVector(ext, is, &es));
+    PetscCall(VecGetSubVector(X, is, &xs));
+    PetscCall(VecCopy(es, xs));
+    PetscCall(VecRestoreSubVector(X, is, &xs));
+    PetscCall(VecRestoreSubVector(ext, is, &es));
+  }
+  PetscCall(DMRestoreGlobalVector(dm, &ext));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* The ghost-cell IB operators, when the Mesh has bodies and at least one GHOST cell exists (has_ib). Each
    FLUCAFDIBSELECT is outermost, with its operands set up first and the velocity BCs on its velocity operands. Ev is the
    assembled velocity extension; FlucaFDGetOperator() skips the wall data, so it is the linear part. */

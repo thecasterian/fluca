@@ -116,6 +116,7 @@ FLUCA_INTERN PetscErrorCode NSDestroySpatialOperators_Internal(NS);
 FLUCA_INTERN PetscErrorCode NSSetVelocityBCs_Internal(NS, FlucaFD, PetscInt);
 FLUCA_INTERN PetscErrorCode NSCreateMatrix_Internal(NS, PetscErrorCode (*)(NS, Mat, void *), void *, Mat *);
 FLUCA_INTERN PetscErrorCode NSGetIBRows_Internal(NS, DMStagStencilLocation, PetscInt, MeshIBPointType, PetscInt *, PetscInt **);
+FLUCA_EXTERN PetscErrorCode NSIBExtendState_Internal(NS, Vec);
 
 /* Defined in interface/nsmon.c */
 FLUCA_INTERN PetscErrorCode NSMonitorSolutionSetUp_Internal(NS, PetscViewerAndFormat *);
