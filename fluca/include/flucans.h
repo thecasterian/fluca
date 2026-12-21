@@ -62,6 +62,7 @@ FLUCA_EXTERN PetscErrorCode NSRestoreSolutionSubVector(NS, const char[], Vec *);
 FLUCA_EXTERN PetscErrorCode NSViewSolution(NS, PetscViewer);
 FLUCA_EXTERN PetscErrorCode NSViewSolutionFromOptions(NS, PetscObject, const char[]);
 FLUCA_EXTERN PetscErrorCode NSLoadSolution(NS, PetscViewer);
+FLUCA_EXTERN PetscErrorCode NSGetIBPinResidual(NS, PetscScalar *);
 
 FLUCA_EXTERN PetscErrorCode NSMonitorSet(NS, PetscErrorCode (*)(NS, void *), void *, PetscCtxDestroyFn *);
 FLUCA_EXTERN PetscErrorCode NSMonitorCancel(NS);

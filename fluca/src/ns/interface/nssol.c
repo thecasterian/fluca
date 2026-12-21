@@ -126,3 +126,22 @@ PetscErrorCode NSLoadSolution(NS ns, PetscViewer viewer)
   PetscCall(DMGetOutputSequenceNumber(dm, &ns->step, &ns->t));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+/* The residual [(I - G_N) p]_k at the pinned GHOST pressure cell k for the pressure p of the solution: the Neumann ghost
+   relation that the pin replaces, so the measured mass leak through the walls of the bodies. Zero without bodies. */
+PetscErrorCode NSGetIBPinResidual(NS ns, PetscScalar *res)
+{
+  DM          dm;
+  PetscScalar v = 0.;
+
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(ns, NS_CLASSID, 1);
+  PetscAssertPointer(res, 2);
+  PetscCheck(ns->setupcalled, PetscObjectComm((PetscObject)ns), PETSC_ERR_ARG_WRONGSTATE, "Must call NSSetUp() before NSGetIBPinResidual()");
+  *res = 0.;
+  if (!ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_ibrows_p, ns->t, dm, ns->sol, ns->pin_owned ? 1 : 0, &ns->pin, &v));
+  PetscCallMPI(MPIU_Allreduce(&v, res, 1, MPIU_SCALAR, MPIU_SUM, PetscObjectComm((PetscObject)ns)));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
