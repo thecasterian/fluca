@@ -292,7 +292,7 @@ PetscErrorCode NSGetIBRows_Internal(NS ns, DMStagStencilLocation loc, PetscInt c
 }
 
 /* With bodies (has_ib), overwrite the cell velocity and pressure entries of the state X by the extension of its FLUID
-   values: GHOST entries become fd_ext_v[d] X at ns->t (wall data included) and fd_ext_p X, SOLID entries zero, FLUID
+   values: GHOST entries become fd_ext_v[d] X and fd_ext_p X at ns->t (wall data included), SOLID entries zero, FLUID
    entries are kept. Face entries are untouched. The extension reads X only, so the order of the points does not matter.
    No-op without has_ib. */
 PetscErrorCode NSIBExtendState_Internal(NS ns, Vec X)
@@ -328,12 +328,13 @@ PetscErrorCode NSIBExtendState_Internal(NS ns, Vec X)
    assembled velocity extension; FlucaFDGetOperator() skips the wall data, so it is the linear part. */
 static PetscErrorCode CreateIBOperators_Private(NS ns)
 {
-  PetscInt  dim, c_vel, c_p, nb, nghost, d;
-  PetscInt *rows;
-  FlucaFD   ident, mG, IminusG, ops[2];
-  NS_FDList lext;
-  DM        dm;
-  Mesh      mesh;
+  PetscInt    dim, c_vel, c_p, nb, nghost, d;
+  PetscInt   *rows;
+  PetscScalar rho;
+  FlucaFD     ident, mG, IminusG, ops[2];
+  NS_FDList   lext;
+  DM          dm;
+  Mesh        mesh;
 
   PetscFunctionBegin;
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
@@ -371,11 +372,13 @@ static PetscErrorCode CreateIBOperators_Private(NS ns)
     PetscCall(FlucaFDDestroy(&ident));
   }
 
-  /* Pressure: G_N with a zero wall value; I_p - G_N gives the ghost pressure rows */
+  /* Pressure: G_N with the wall acceleration datum dp/dn = -rho a_b . n (the type refreshes rho); I_p - G_N gives the
+     ghost pressure rows. The datum is affine: it belongs only where G_N acts on a total pressure */
   PetscCall(FlucaFDDerivativeCreate(mesh, FLUCAFD_X, 0, 1, DMSTAG_ELEMENT, c_p, DMSTAG_ELEMENT, c_p, &ident));
   PetscCall(FlucaFDSetUp(ident));
+  PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_DENSITY, &rho));
   PetscCall(FlucaFDIBGhostCreate(mesh, c_p, &ns->fd_ibghost_p));
-  PetscCall(FlucaFDIBGhostSetNeumann(ns->fd_ibghost_p, NULL, NULL, NULL, NULL));
+  PetscCall(FlucaFDIBGhostSetNeumannBodyAcceleration(ns->fd_ibghost_p, -rho));
   PetscCall(FlucaFDSetUp(ns->fd_ibghost_p));
   PetscCall(FlucaFDScaleCreateConstant(ns->fd_ibghost_p, -1., &mG));
   PetscCall(FlucaFDSetUp(mG));

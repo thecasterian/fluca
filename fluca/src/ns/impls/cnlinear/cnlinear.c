@@ -194,7 +194,8 @@ static PetscErrorCode AddOutflowRHS_Private(NS ns, Vec q, Vec f)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Set the scales of the time-discrete operators from the current dt and density */
+/* Set the scales of the time-discrete operators from the current dt and density, and with bodies the scale -rho of the
+   wall acceleration datum of the pressure ghosts */
 static PetscErrorCode SetTimeScales_Private(NS ns)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
@@ -211,6 +212,7 @@ static PetscErrorCode SetTimeScales_Private(NS ns)
     PetscCall(FlucaFDScaleSetConstant(cn->fd_conv[d], ns->dt / 2.));
     PetscCall(FlucaFDScaleSetConstant(cn->fd_grad[d], ns->dt / rho));
   }
+  if (ns->has_ib) PetscCall(FlucaFDIBGhostSetNeumannBodyAcceleration(ns->fd_ibghost_p, -rho));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

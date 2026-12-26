@@ -77,7 +77,7 @@ struct _p_NS {
   /* Immersed boundary, built by NSSetUpSpatialOperators_Internal(); NULL/0 without bodies ------- */
   PetscBool     has_ib;                     /* the Mesh has bodies and at least one GHOST cell exists */
   FlucaFD       fd_ibghost_v[PHYS_MAX_DIM]; /* G_D,d: Dirichlet IBGHOST for velocity component d */
-  FlucaFD       fd_ibghost_p;               /* G_N: Neumann IBGHOST for pressure, zero wall value */
+  FlucaFD       fd_ibghost_p;               /* G_N: Neumann IBGHOST for pressure, wall value -rho a_b . n */
   FlucaFD       fd_ext_v[PHYS_MAX_DIM];     /* Sel(I_d, G_D,d, NULL): velocity extension */
   FlucaFD       fd_ext_p;                   /* Sel(I_p, G_N, NULL): pressure extension */
   FlucaFD       fd_ibrows_v[PHYS_MAX_DIM];  /* Sel(NULL, Scale(-1, G_D,d), NULL): ghost part of velocity rows */
