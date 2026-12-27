@@ -19,6 +19,8 @@ typedef struct {
   Mat D;    /* face-normal velocity divergence operator */
   Mat negR; /* Rhie-Chow interpolation correction operator */
   Mat S;    /* approximate Schur complement */
+  Mat Ev;   /* velocity extension on the full system, when given by PCABFSetVelocityExtension() */
+  Mat Evv;  /* its velocity-velocity block */
 
   MatNullSpace nullspace;
 
@@ -27,6 +29,7 @@ typedef struct {
   Vec Vstar;
   Vec Srhs;
   Vec invA2Gp;
+  Vec invA2Gpf; /* the A2 inverse applied to G p, before the extension */
   Vec negRp;
 } PC_ABF;
 
@@ -62,7 +65,7 @@ static PetscErrorCode PCApply_ABF(PC pc, Vec b, Vec x)
 {
   PC_ABF *abf = (PC_ABF *)pc->data;
   IS      isv, isV, isp;
-  Vec     momrhs, interprhs, contrhs, v, V, p;
+  Vec     momrhs, interprhs, contrhs, v, V, p, invA2fGp;
 
   PetscFunctionBegin;
   PetscCall(PCABFGetFieldISs_Private(pc, &isv, &isV, &isp));
@@ -77,6 +80,7 @@ static PetscErrorCode PCApply_ABF(PC pc, Vec b, Vec x)
   if (!abf->Vstar) PetscCall(MatCreateVecs(abf->negT, NULL, &abf->Vstar));
   if (!abf->Srhs) PetscCall(MatCreateVecs(abf->S, NULL, &abf->Srhs));
   if (!abf->invA2Gp) PetscCall(MatCreateVecs(abf->A, &abf->invA2Gp, NULL));
+  if (abf->Evv && !abf->invA2Gpf) PetscCall(MatCreateVecs(abf->A, &abf->invA2Gpf, NULL));
 
   /* Stage 1: solve the lower triangular matrix */
   PetscCall(KSPSolve(abf->kspA, momrhs, abf->vstar));
@@ -86,8 +90,9 @@ static PetscErrorCode PCApply_ABF(PC pc, Vec b, Vec x)
   PetscCall(VecAYPX(abf->Srhs, -1., contrhs));
   PetscCall(KSPSolve(abf->kspS, abf->Srhs, p));
 
-  /* Stage 2: solve the upper triangular matrix */
-  PetscCall(MatMult(abf->G, p, abf->invA2Gp));
+  /* Stage 2: solve the upper triangular matrix; with the extension, A2^-1 = Ev A2f^-1 */
+  invA2fGp = abf->Evv ? abf->invA2Gpf : abf->invA2Gp;
+  PetscCall(MatMult(abf->G, p, invA2fGp));
   switch (abf->upperainv) {
   case PC_ABF_AINV_ID:
     break;
@@ -97,11 +102,12 @@ static PetscErrorCode PCApply_ABF(PC pc, Vec b, Vec x)
     if (abf->upperainv == PC_ABF_AINV_DIAG) PetscCall(MatGetDiagonal(abf->A, abf->Adiag));
     else PetscCall(MatGetRowSum(abf->A, abf->Adiag));
     PetscCall(VecReciprocal(abf->Adiag));
-    PetscCall(VecPointwiseMult(abf->invA2Gp, abf->Adiag, abf->invA2Gp));
+    PetscCall(VecPointwiseMult(invA2fGp, abf->Adiag, invA2fGp));
     break;
   default:
     SETERRQ(PetscObjectComm((PetscObject)pc), PETSC_ERR_SUP, "Unsupported Ainv type");
   }
+  if (abf->Evv) PetscCall(MatMult(abf->Evv, invA2fGp, abf->invA2Gp));
   PetscCall(VecWAXPY(v, -1., abf->invA2Gp, abf->vstar));
   PetscCall(MatMultAdd(abf->negT, abf->invA2Gp, abf->Vstar, V));
   if (abf->negR) {
@@ -123,8 +129,9 @@ static PetscErrorCode PCSetUp_ABF(PC pc)
 {
   PC_ABF      *abf = (PC_ABF *)pc->data;
   IS           isv, isV, isp;
-  Mat          Gdup, tmp;
+  Mat          Gdup, EvG, tmp, C;
   MatNullSpace nullspace;
+  PetscReal    Cnorm;
 
   PetscFunctionBegin;
   PetscCall(MatDestroy(&abf->A));
@@ -133,12 +140,14 @@ static PetscErrorCode PCSetUp_ABF(PC pc)
   PetscCall(MatDestroy(&abf->D));
   PetscCall(MatDestroy(&abf->negR));
   PetscCall(MatDestroy(&abf->S));
+  PetscCall(MatDestroy(&abf->Evv));
   PetscCall(MatNullSpaceDestroy(&abf->nullspace));
   PetscCall(VecDestroy(&abf->Adiag));
   PetscCall(VecDestroy(&abf->vstar));
   PetscCall(VecDestroy(&abf->Vstar));
   PetscCall(VecDestroy(&abf->Srhs));
   PetscCall(VecDestroy(&abf->invA2Gp));
+  PetscCall(VecDestroy(&abf->invA2Gpf));
   PetscCall(VecDestroy(&abf->negRp));
 
   PetscCall(PCABFGetFieldISs_Private(pc, &isv, &isV, &isp));
@@ -149,11 +158,16 @@ static PetscErrorCode PCSetUp_ABF(PC pc)
   PetscCall(MatCreateSubMatrix(pc->mat, isv, isp, MAT_INITIAL_MATRIX, &abf->G));
   PetscCall(MatCreateSubMatrix(pc->mat, isp, isV, MAT_INITIAL_MATRIX, &abf->D));
   PetscCall(MatCreateSubMatrix(pc->mat, isV, isp, MAT_INITIAL_MATRIX, &abf->negR));
+  if (abf->Ev) PetscCall(MatCreateSubMatrix(abf->Ev, isv, isv, MAT_INITIAL_MATRIX, &abf->Evv));
 
-  /* S = D ((-T) A^-1 G - (-R)) */
+  /* S = C + D ((-T) A^-1 G - (-R)), with A^-1 = Ev A1f^-1 when the extension is given */
   switch (abf->schurainv) {
   case PC_ABF_AINV_ID:
-    PetscCall(MatMatMult(abf->negT, abf->G, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &tmp));
+    if (abf->Evv) {
+      PetscCall(MatMatMult(abf->Evv, abf->G, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &EvG));
+      PetscCall(MatMatMult(abf->negT, EvG, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &tmp));
+      PetscCall(MatDestroy(&EvG));
+    } else PetscCall(MatMatMult(abf->negT, abf->G, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &tmp));
     break;
   case PC_ABF_AINV_DIAG:
   case PC_ABF_AINV_ROWSUM:
@@ -163,7 +177,11 @@ static PetscErrorCode PCSetUp_ABF(PC pc)
     PetscCall(VecReciprocal(abf->Adiag));
     PetscCall(MatDuplicate(abf->G, MAT_COPY_VALUES, &Gdup));
     PetscCall(MatDiagonalScale(Gdup, abf->Adiag, NULL));
-    PetscCall(MatMatMult(abf->negT, Gdup, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &tmp));
+    if (abf->Evv) {
+      PetscCall(MatMatMult(abf->Evv, Gdup, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &EvG));
+      PetscCall(MatMatMult(abf->negT, EvG, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &tmp));
+      PetscCall(MatDestroy(&EvG));
+    } else PetscCall(MatMatMult(abf->negT, Gdup, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &tmp));
     PetscCall(MatDestroy(&Gdup));
     break;
   default:
@@ -171,6 +189,11 @@ static PetscErrorCode PCSetUp_ABF(PC pc)
   }
   if (abf->negR) PetscCall(MatAXPY(tmp, -1., abf->negR, DIFFERENT_NONZERO_PATTERN));
   PetscCall(MatMatMult(abf->D, tmp, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &abf->S));
+  /* The pressure-pressure block is empty without bodies; ghost and solid pressure rows and a pin fill it */
+  PetscCall(MatCreateSubMatrix(pc->mat, isp, isp, MAT_INITIAL_MATRIX, &C));
+  PetscCall(MatNorm(C, NORM_FROBENIUS, &Cnorm));
+  if (Cnorm > 0.) PetscCall(MatAXPY(abf->S, 1., C, DIFFERENT_NONZERO_PATTERN));
+  PetscCall(MatDestroy(&C));
   /* S inherits the explicit zeros of the Jacobian blocks, which give ILU zero pivots */
   PetscCall(MatEliminateZeros(abf->S, PETSC_FALSE));
   PetscCall(MatDestroy(&tmp));
@@ -199,12 +222,14 @@ static PetscErrorCode PCReset_ABF(PC pc)
   PetscCall(MatDestroy(&abf->D));
   PetscCall(MatDestroy(&abf->S));
   PetscCall(MatDestroy(&abf->negR));
+  PetscCall(MatDestroy(&abf->Evv));
   PetscCall(MatNullSpaceDestroy(&abf->nullspace));
   PetscCall(VecDestroy(&abf->Adiag));
   PetscCall(VecDestroy(&abf->vstar));
   PetscCall(VecDestroy(&abf->Vstar));
   PetscCall(VecDestroy(&abf->Srhs));
   PetscCall(VecDestroy(&abf->invA2Gp));
+  PetscCall(VecDestroy(&abf->invA2Gpf));
   PetscCall(VecDestroy(&abf->negRp));
 
   PetscCall(PCABFCreateKSP_Private(pc, "abf_momentum_", &abf->kspA));
@@ -225,21 +250,25 @@ static PetscErrorCode PCDestroy_ABF(PC pc)
   PetscCall(MatDestroy(&abf->D));
   PetscCall(MatDestroy(&abf->S));
   PetscCall(MatDestroy(&abf->negR));
+  PetscCall(MatDestroy(&abf->Evv));
   PetscCall(MatNullSpaceDestroy(&abf->nullspace));
   PetscCall(VecDestroy(&abf->Adiag));
   PetscCall(VecDestroy(&abf->vstar));
   PetscCall(VecDestroy(&abf->Vstar));
   PetscCall(VecDestroy(&abf->Srhs));
   PetscCall(VecDestroy(&abf->invA2Gp));
+  PetscCall(VecDestroy(&abf->invA2Gpf));
   PetscCall(VecDestroy(&abf->negRp));
   PetscCall(ISDestroy(&abf->isv));
   PetscCall(ISDestroy(&abf->isV));
   PetscCall(ISDestroy(&abf->isp));
+  PetscCall(MatDestroy(&abf->Ev));
 
   PetscCall(PetscFree(abf));
 
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetFieldIS_C", NULL));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFGetSubKSPs_C", NULL));
+  PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetVelocityExtension_C", NULL));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetSchurComplementAinvType_C", NULL));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetUpperTriangularAinvType_C", NULL));
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -271,6 +300,7 @@ static PetscErrorCode PCView_ABF(PC pc, PetscViewer viewer)
     PetscCall(PetscViewerASCIIPushTab(viewer));
     PetscCall(PetscViewerASCIIPrintf(viewer, "Schur complement A inverse type: %s\n", PCABFAinvTypes[abf->schurainv]));
     PetscCall(PetscViewerASCIIPrintf(viewer, "Upper triangular A inverse type: %s\n", PCABFAinvTypes[abf->upperainv]));
+    if (abf->Ev) PetscCall(PetscViewerASCIIPrintf(viewer, "A inverse extended by the velocity extension\n"));
     PetscCall(PetscViewerASCIIPrintf(viewer, "KSP solver for momentum equation operator\n"));
     PetscCall(PetscViewerASCIIPushTab(viewer));
     PetscCall(KSPView(abf->kspA, viewer));
@@ -298,6 +328,18 @@ static PetscErrorCode PCABFSetFieldIS_ABF(PC pc, IS isv, IS isV, IS isp)
   abf->isv = isv;
   abf->isV = isV;
   abf->isp = isp;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode PCABFSetVelocityExtension_ABF(PC pc, Mat Ev)
+{
+  PC_ABF *abf = (PC_ABF *)pc->data;
+
+  PetscFunctionBegin;
+  if (Ev) PetscCall(PetscObjectReference((PetscObject)Ev));
+  PetscCall(MatDestroy(&abf->Ev));
+  abf->Ev         = Ev;
+  pc->setupcalled = PETSC_FALSE;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -349,12 +391,15 @@ PetscErrorCode PCCreate_ABF(PC pc)
   abf->D         = NULL;
   abf->negR      = NULL;
   abf->S         = NULL;
+  abf->Ev        = NULL;
+  abf->Evv       = NULL;
   abf->nullspace = NULL;
   abf->Adiag     = NULL;
   abf->vstar     = NULL;
   abf->Vstar     = NULL;
   abf->Srhs      = NULL;
   abf->invA2Gp   = NULL;
+  abf->invA2Gpf  = NULL;
   abf->negRp     = NULL;
 
   pc->data = abf;
@@ -370,6 +415,7 @@ PetscErrorCode PCCreate_ABF(PC pc)
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetSchurComplementAinvType_C", PCABFSetSchurComplementAinvType_ABF));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetUpperTriangularAinvType_C", PCABFSetUpperTriangularAinvType_ABF));
   PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFGetSubKSPs_C", PCABFGetSubKSPs_ABF));
+  PetscCall(PetscObjectComposeFunction((PetscObject)pc, "PCABFSetVelocityExtension_C", PCABFSetVelocityExtension_ABF));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -382,6 +428,21 @@ PetscErrorCode PCABFSetFieldIS(PC pc, IS isv, IS isV, IS isp)
   PetscValidHeaderSpecific(isV, IS_CLASSID, 3);
   PetscValidHeaderSpecific(isp, IS_CLASSID, 4);
   PetscTryMethod(pc, "PCABFSetFieldIS_C", (PC, IS, IS, IS), (pc, isv, isV, isp));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* The velocity extension Ev, a matrix on the full system (NULL clears it). At setup PCABF takes Ev[isv, isv] and
+   replaces the A inverse approximation of the Schur complement and of the upper triangular stage by Ev[isv, isv] times
+   it. PCABF keeps a reference to Ev until it is cleared or the PC is destroyed */
+PetscErrorCode PCABFSetVelocityExtension(PC pc, Mat Ev)
+{
+  PetscFunctionBegin;
+  PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
+  if (Ev) {
+    PetscValidHeaderSpecific(Ev, MAT_CLASSID, 2);
+    PetscCheckSameComm(pc, 1, Ev, 2);
+  }
+  PetscTryMethod(pc, "PCABFSetVelocityExtension_C", (PC, Mat), (pc, Ev));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

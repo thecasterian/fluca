@@ -209,7 +209,7 @@ Cell centers are classified from the sign of $\phi$ at the cell and at its star 
 |------|-----------|----------------------|
 | FLUID | $\phi \ge 0$ | the ordinary equation, unchanged |
 | GHOST | $\phi < 0$ and at least one star neighbour is FLUID | the ghost relation (below) |
-| SOLID | $\phi < 0$ and no star neighbour is FLUID | $u = u_\text{body}$ for velocity |
+| SOLID | $\phi < 0$ and no star neighbour is FLUID | not an equation of the discretization: NS sets $u = 0$, $p' = 0$ here, and no FLUID row reads a SOLID cell |
 
 There is one layer of ghosts. Neighbours outside a non-periodic domain are ignored, since the domain boundary condition already applies there. Neighbours across a periodic boundary are taken from the periodic image, so classification does not depend on the domain decomposition.
 
@@ -269,7 +269,7 @@ The quadratic evaluated directly at $\mathbf{x}_g$ is $O(h^3)$ accurate in value
 
 ### Extension and System Rows
 
-Let $\mathbf{E}$ be the extension operator. Applied to a field $\mathbf{u}$ it returns $u$ unchanged at FLUID cells, the value (IB1) at GHOST cells, and the body velocity at SOLID cells (velocity). Splitting off the wall datum,
+Let $\mathbf{E}$ be the extension operator. Applied to a field $\mathbf{u}$ it returns $u$ unchanged at FLUID cells, the value (IB1) at GHOST cells. At SOLID cells it is empty (zero) when the extension is built as $\mathrm{Sel}(\mathbf{I}, \mathbf{G}, \varnothing)$, as NS does; $\mathrm{Sel}(\mathbf{I}, \mathbf{G}, \mathbf{G})$ with the Dirichlet $\mathbf{G}$ would give the body velocity there, and NS does not use that form. Splitting off the wall datum,
 
 ```math
 \mathbf{E}\mathbf{u} = \mathbf{E}_\text{lin}\mathbf{u} + \mathbf{E}_b\, g,
@@ -289,7 +289,7 @@ so every ghost row has zero residual on $\mathbf{E}\mathbf{u}$ of any field. Wit
 \left[\mathbf{P}_F \mathbf{A} + \mathbf{B}\right] \mathbf{u} = \mathbf{P}_F \mathbf{r} + \mathbf{b}_\text{ib}(t).
 ```
 
-In FlucaFD these are two operator types. `IBGHOST` produces the weights of (IB1) with the wall datum as a stencil entry that is evaluated when the operator is applied and skipped when it is assembled. `IBSELECT` chooses an operand per point type (FLUID, GHOST, SOLID), so the velocity system rows are `IBSELECT(L, I - IBGHOST, I - IBGHOST)` (at a SOLID cell the row is $u = u_\text{body}$), and the extension is `IBSELECT(I, IBGHOST, IBGHOST)`. An `IBGHOST` operand has rows only at the owned ghost cells of the Mesh (the Dirichlet one also has rows at SOLID cells, the Neumann one does not), so it can be the outermost operator, a summand or an `IBSELECT` operand, and set-up rejects any composition with an `IBGHOST` operand (form such products as matrices instead).
+In FlucaFD these are two operator types. `IBGHOST` produces the weights of (IB1) with the wall datum as a stencil entry that is evaluated when the operator is applied and skipped when it is assembled. `IBSELECT` chooses an operand per point type (FLUID, GHOST, SOLID), so the velocity system rows are, in effect, `IBSELECT(L, I - IBGHOST, I)` (the SOLID operand carries only the identity, so the row is $u = 0$; NS assembles them in the pieces described in the next section), and the velocity extension as `IBSELECT(I, IBGHOST, ∅)` with an empty SOLID operand. An `IBGHOST` operand has rows only at the owned ghost cells of the Mesh (the Dirichlet one also has rows at SOLID cells, the Neumann one does not), so it can be the outermost operator, a summand or an `IBSELECT` operand, and set-up rejects any composition with an `IBGHOST` operand (form such products as matrices instead).
 
 Pressure uses a Neumann condition, with $g$ a function of position and time that defaults to zero ($\partial p/\partial n = 0$). Choosing the pressure wall condition, in particular a value derived from the normal momentum equation, is part of the coupling below.
 
@@ -307,30 +307,95 @@ The limits of the method are:
 
 ### Coupling with the Navier-Stokes Solver
 
-The classification, the records, and the operators above are in place, but the NS solver does not use them yet. The planned coupling, not yet implemented, rests on two consequences of the ghost rows.
+NS uses the ghost-cell operators whenever the Mesh has bodies and at least one GHOST cell exists. Without bodies NS creates no IB object and takes the unchanged code paths. With bodies, `NSSetUp` rejects a mesh that also has an outflow face, since bodies with outflow are not supported yet.
 
-A ghost row has no pressure gradient, so an approximate inverse $\tilde{\mathbf{A}}^{-1}$ that is diagonal on ghost rows would give the ghost cells no pressure correction. The preconditioner will instead approximate $\mathbf{A}$ on FLUID rows only and extend to the ghosts exactly,
+#### Rows of the coupled system
+
+Every operator of the coupled system $[\mathbf{A}\ \mathbf{0}\ \mathbf{G};\ -\mathbf{T}\ \mathbf{I}\ -\mathbf{R};\ \mathbf{0}\ \mathbf{D}\ \mathbf{0}]$ is a FLUID-row operator, so NS wraps it in an outermost `FLUCAFDIBSELECT` and gives the GHOST and SOLID rows their own relations. Write $\mathbf{G}_D$ for the Dirichlet `IBGHOST` of a velocity component (wall value: the body velocity), $\mathbf{G}_N$ for the Neumann `IBGHOST` of the pressure, and $\mathrm{Sel}(F, G, S)$ for `IBSELECT` with operands for FLUID, GHOST and SOLID points (a missing operand gives an empty row):
+
+| rows | FLUID | GHOST | SOLID |
+|------|-------|-------|-------|
+| velocity $u_d$ | the ordinary row, $\mathrm{Sel}(\cdot, \varnothing, \varnothing)$ | $u_g - \sum_k w_k u_k = w_b g_d$ | $u = 0$ |
+| face velocity $U_e$ | $-\mathbf{T}u + U - \mathbf{R}p'$, $\mathrm{Sel}(-\mathbf{T}, \varnothing, \varnothing)$ | none (faces are never GHOST) | $U = 0$ |
+| pressure $p'$ | $\mathbf{D}U$ | $p'_g - \sum_k w_k p'_k = r_g$ | $p' = 0$ |
+
+- **Velocity rows.** The identity that every velocity row carries is the identity of the GHOST and SOLID rows. The viscous, convective and gradient blocks, each with its time scale, are wrapped $\mathrm{Sel}(X, \varnothing, \varnothing)$, so the scale setters still act through the operand and nothing time-scaled reaches a GHOST or SOLID row. One unscaled block $\mathrm{Sel}(\varnothing, -\mathbf{G}_D, \varnothing)$ gives the GHOST rows their $-\sum_k w_k u_k$. A GHOST row is a geometric relation, not a momentum balance, so it is never scaled by $\Delta t$ or a material property. SOLID velocity rows are $u = 0$ here, whatever the body velocity: no fluid row reads a SOLID cell.
+- **Face rows.** $-\mathbf{T}$ is wrapped $\mathrm{Sel}(-\mathbf{T}, \varnothing, \varnothing)$ on the faces. A SOLID face keeps only its identity, so $U = 0$.
+- **Pressure rows.** $\mathbf{D}$ is wrapped $\mathrm{Sel}(\mathbf{D}, \mathbf{I}_p - \mathbf{G}_N, \mathbf{I}_p)$. The pressure-pressure block $\mathbf{M}_{pp}$ is therefore nonzero on GHOST and SOLID rows; it is the block $\mathbf{C}$ used by the preconditioner below.
+- The operators that stay unwrapped are the Laplacian, the pressure gradient and $-\mathbf{T}$ as operands of other compositions, and the operators applied to the state. A FLUID row reads GHOST values as ordinary unknowns.
+
+The wall datum of $\mathbf{G}_D$ and $\mathbf{G}_N$ is skipped when the matrix is assembled and evaluated when the operator is applied, so the matrix holds only the weights $w_k$ and the datum goes to the right-hand side.
+
+#### The velocity extension $\mathbf{E}_v$
+
+$\mathbf{E}_v$ is the assembled matrix of $\mathrm{Sel}(\mathbf{I}, \mathbf{G}_D, \varnothing)$ over all velocity components, that is $\mathbf{E}_{v,\text{lin}}$: the identity on FLUID rows, the weights $w_k$ on GHOST rows, and empty (zero) SOLID rows. NS keeps it as `ns->Ev` because both the Rhie-Chow correction and PCABF use it. The same $\mathrm{Sel}$ with the wall data included extends the initial state: at the first step NS overwrites the GHOST velocity and pressure entries of the old state by the extension of its FLUID values at $t_0$ and zeroes the SOLID entries, because the user's initial field need not satisfy the ghost relations and FLUID rows read GHOST values from the first step on.
+
+#### Rhie-Chow correction
+
+In the Rhie-Chow correction (11), the central gradient $\mathbf{G}_c p'$ is read at ghost cells next to a cut face. The interpolation corrects $\hat{u} = u + (\Delta t/\rho)\,\mathbf{G}_c p'$, and at a ghost $u$ is the extension of the fluid velocity, so the consistent ghost value of $\mathbf{G}_c p'$ is the extension of the fluid one with a zero wall value, because $p'$ is an increment. This gives
 
 ```math
-\tilde{\mathbf{A}}^{-1} = \mathbf{E}\, \tilde{\mathbf{A}}_f^{-1},
+-\mathbf{R} = (-\mathbf{T})\, \mathbf{E}_{v}\, \mathbf{G}_c + \mathbf{G}^\text{st},
 ```
 
-with $\mathbf{E}$ the assembled extension.
+assembled as an explicit matrix with the rows of SOLID faces zeroed. The corrected normal velocity at a cut face then has a wall condition that does not depend on $p'$, as $\mathbf{G}^\text{st}$'s homogeneous Neumann condition does at a domain wall. Without bodies the product is the unchanged $(-\mathbf{T})\mathbf{G}_c$.
 
-In the Rhie-Chow correction (11), the central gradient $\mathbf{G}_c p'$ is read at ghost cells next to a cut face. The interpolation corrects $\hat{u} = u + (\Delta t/\rho)\,\mathbf{G}_c p'$, and at a ghost $u$ is the extension of the fluid velocity, so the consistent ghost value of $\mathbf{G}_c p'$ is the extension of the fluid one, with a zero wall value because $p'$ is an increment. This gives
+#### Right-hand side
+
+With bodies, the terms of the right-hand side of the non-IB scheme land on FLUID rows only, because the wrapped operators are applied and $u^n$ and the body force are masked by point type. The other rows hold:
+
+| rows | right-hand side |
+|------|-----------------|
+| GHOST velocity | $w_b\, g_d(t + \Delta t)$, the wall data of $\mathbf{G}_D$ |
+| GHOST pressure | $-[(\mathbf{I} - \mathbf{G}_N)\, q]_g$, on the total pressure |
+| SOLID, faces | 0 |
+
+The pressure condition is imposed on the total $p^{n+1/2} = q + p'$ and not on the increment, so the error of the extrapolation $q$ cannot drift, as for the outflow boundary. The known part, including the wall datum of $\mathbf{G}_N$, goes to the right-hand side and the weights of $p'$ to the matrix. The datum of the pressure rows is evaluated at $t^n + \Delta t/2$, the time of $p^{n+1/2}$.
+
+#### The pressure ghost datum
+
+The pressure ghost relation is a Neumann condition $\partial p/\partial n = g_p$ at the wall point. NS sets
 
 ```math
--\mathbf{R} = (-\mathbf{T})\, \mathbf{E}_{v,\text{lin}}\, \mathbf{G}_c + \mathbf{G}^\text{st},
+g_p = -\rho\, \mathbf{a}_b \cdot \mathbf{n}, \qquad \mathbf{a}_b = \frac{\partial \mathbf{v}_b}{\partial t} + (\mathbf{v}_b \cdot \nabla)\mathbf{v}_b,
 ```
 
-with $\mathbf{E}_{v,\text{lin}}$ the linear part of the velocity extension. This is a derivation, not yet tested. The coupling also needs:
+with $\mathbf{n}$ the wall normal pointing into the fluid and $\mathbf{a}_b$ the Lagrangian acceleration of the body surface at the wall point; the gradient of the body velocity is a central difference with a step of $10^{-3}$ cell widths. This is the wall-acceleration part of the normal momentum equation $\rho\,\mathbf{a}_b \cdot \mathbf{n} = -\partial p/\partial n + \mu \nabla^2 \mathbf{u} \cdot \mathbf{n}$ at the wall, where the fluid moves with the body. The viscous term $\mu \nabla^2 \mathbf{u} \cdot \mathbf{n}$ is dropped. The scale $-\rho$ is refreshed from the density at each step.
 
-- the pressure wall condition and its split into the part known from $q$ and the $p'$ part;
-- identity rows for SOLID faces, and a pressure null space over the non-solid cells;
-- measurement of the odd-even pressure mode near the wall;
-- the evaluation of body forces and torques.
+The datum matters because a zero Neumann datum leaks mass (next section). For circular Couette flow the exact datum on the inner cylinder is $\partial p/\partial n = \rho\,\Omega^2 R_1 = 0.3$, which is what $-\rho\,\mathbf{a}_b \cdot \mathbf{n}$ gives for rigid rotation, since $\mathbf{a}_b = -\Omega^2 \mathbf{r}$ and $\mathbf{n} = \hat{\mathbf{r}}$. Couette flow has $\nabla^2 \mathbf{u} = 0$ in the annulus, so it cannot test the omission of the viscous term; a flow where that term matters needs its own check.
 
-The ghost values extend the flow smoothly, so the continuity residual of a cut cell for the exact flow is the truncation error of the extension. A mass leak through the wall of that order is accepted; exact cut-cell conservation is not part of the method.
+#### The pressure pin and why there is no null space
+
+Without bodies every domain-boundary face row is an identity row, and the constant pressure is a null vector of the system that the right-hand side is orthogonal to, so the system is consistent. With bodies, the constant $p'$ over FLUID and GHOST cells is still a null vector of the system $\mathbf{J}_0$ (the ghost relation reproduces constants), but the right-hand side is generically not orthogonal to the left null vector $\mathbf{y}$, $\mathbf{y}^T\mathbf{J}_0 = 0$. The faces between a FLUID and a GHOST cell carry full Rhie-Chow rows, so $\mathbf{y}$ is dense and has no closed form, and $\mathbf{y} \cdot \mathbf{b}$ is the discrete mass leak through the wall, not zero. The singular system is inconsistent, and a solver on it stalls at a residual of order $|\mathbf{y}\cdot\mathbf{b}|/|\mathbf{y}|$.
+
+NS therefore replaces one GHOST pressure row $k$ by $p'_k = 0$, so the system is nonsingular and creates no null space (`ns->nullspace` stays NULL, so the Picard callback and `MatSetNullSpace` skip it, and PCABF gives its Schur complement none). The pinned row is the identity in the Jacobian and zero on the right-hand side. It is the GHOST pressure cell first in the natural order (lexicographic by $(k, j, i)$, $i$ fastest), which does not depend on the rank count.
+
+Every other row is then satisfied: all FLUID cells are exactly divergence-free, and the whole inconsistency sits in the one dropped relation. With $\mathbf{r} = \mathbf{J}_0 x - \mathbf{b}$ the residual of the pinned solution $x$, only $r_k$ is nonzero, and $0 = \mathbf{y}^T\mathbf{J}_0 x = \mathbf{y}\cdot\mathbf{b} + \mathbf{y}^T\mathbf{r} = \mathbf{y}\cdot\mathbf{b} + y_k r_k$, so
+
+```math
+r_k = [(\mathbf{I} - \mathbf{G}_N)\,p]_k = -\frac{\mathbf{y}\cdot\mathbf{b}}{y_k}.
+```
+
+`NSGetIBPinResidual` returns $r_k$ for the pressure of the current solution. It is a direct measurement of the net mass leak through the walls, weighted by $1/y_k$. The pin position is not a concern when $y_k$ is of the typical size of the other ghost-pressure entries of $\mathbf{y}$, which was checked for circular Couette flow. The datum of the pressure ghosts decides the size of the leak: with a zero datum on Couette flow the leak came entirely from the GHOST velocity rows and the pinned residual grew with refinement (-0.29 at 32^2, -0.45 at 64^2); with the wall-acceleration datum it falls with refinement on average over the alignment of the grid with the cylinders. A single grid does not fall monotonically, because the cut cells change with the alignment: the pinned residual of the tutorial is +3.8e-2, -5.1e-4, +1.9e-3 and +1.3e-3 at 32^2, 64^2, 96^2 and 128^2. Moving the cylinders by sub-cell shifts changes it by up to 1.3e-2 at 64^2 and 3.0e-3 at 96^2, and the mean of $|r_k|$ over the shifts is 2.6e-2, 5.4e-3 and 1.9e-3 at 32^2, 64^2 and 96^2, an order of 2.3 to 2.5. So the criterion is the shift-averaged $|r_k|$, not the value on one grid. `NSGetIBPinResidual` evaluates the relation on the extrapolated $p^{n+1}$ of the solution and not on $q + p' = p^{n+1/2}$; the two agree at steady state. If the leak does not fall with refinement, the remedy is cut-cell conservation, not a null space with $\mathbf{y}$, which changes every step with the convection and needs its own singular solve.
+
+#### PCABF with $\mathbf{E}_v$ and $\mathbf{C}$
+
+A GHOST velocity row has no pressure gradient, so an approximate inverse $\tilde{\mathbf{A}}^{-1}$ that is diagonal on GHOST rows would give the ghost cells no pressure correction. NS sets the extension with `PCABFSetVelocityExtension`, which takes the velocity-velocity block $\mathbf{E}_{vv}$ of $\mathbf{E}_v$ at setup, and PCABF approximates $\mathbf{A}$ on FLUID rows only and extends to the ghosts exactly,
+
+```math
+\tilde{\mathbf{A}}^{-1} = \mathbf{E}_{vv}\, \tilde{\mathbf{A}}_f^{-1},
+```
+
+where $\tilde{\mathbf{A}}_f^{-1}$ is the ordinary identity, diagonal or row-sum choice. Its value on GHOST and SOLID rows does not matter, because $\mathbf{E}_{vv}$ overwrites the GHOST rows from FLUID entries and zeroes the SOLID rows. This is exact on the ghost rows for increments: $(\mathbf{A}^{-1}\mathbf{G}p)_g = \sum_k w_k (\mathbf{A}^{-1}\mathbf{G}p)_k$. The extension enters the approximate Schur complement and the upper triangular stage,
+
+```math
+\mathbf{S} = \mathbf{C} + \mathbf{D}\left((-\mathbf{T})\, \mathbf{E}_{vv}\, \tilde{\mathbf{A}}_{1,f}^{-1} \mathbf{G} - (-\mathbf{R})\right), \qquad
+\mathbf{w} = \mathbf{E}_{vv}\, \tilde{\mathbf{A}}_{2,f}^{-1} \mathbf{G}\, p,
+```
+
+with $\mathbf{C} = \mathbf{M}_{pp}$ the pressure-pressure block that the GHOST, SOLID and pinned pressure rows create. PCABF extracts it at setup and adds it to $\mathbf{S}$ when it has nonzeros. The pinned row is part of $\mathbf{C}$ and makes $\mathbf{S}$ nonsingular. The momentum stage still solves with the full $\mathbf{A}$.
+
+The ghost values extend the flow smoothly, so the continuity residual of a cut cell for the exact flow is the truncation error of the extension. A mass leak through the wall of that order is accepted; exact cut-cell conservation is not part of the method. For circular Couette flow between two immersed cylinders (`tutorials/ns/ex5.c`), the means over five sub-cell shifts at 64^2 and 96^2 give orders of 2.1 for the interior velocity L1, 1.9 for the pressure L1 and 2.0 for the odd-even amplitude (3.5 for the band velocity Linf, 1.7 for the pressure Linf); the odd-even amplitude is at most 9.9e-4 over all shifts at 32^2. The pressure and the odd-even amplitude scatter by up to 3x with the alignment, the interior velocity by at most 5%.
 
 ## Segregated Solvers
 

@@ -1,10 +1,11 @@
 #include <flucafd.h>
 #include <flucasys.h>
+#include <fluca/private/meshimpl.h>
 #include <petscdmstag.h>
 
 static const char help[] = "Test FLUCAFDIBGHOST: the ghost-cell extension Select(I, G, G) reproduces quadratic fields at ghost cells\n"
                            "Options:\n"
-                           "  -case <dirichlet_zero|dirichlet_rotating|neumann|sphere3d|edge|periodic|periodic_wrap|twocircles|prealloc> : body, wall condition and field\n"
+                           "  -case <dirichlet_zero|dirichlet_rotating|neumann|sphere3d|edge|periodic|periodic_wrap|twocircles|prealloc|accel_rotating|accel_translating> : body, wall condition and field\n"
                            "  (DMStag options such as -stag_boundary_type_x set the grid)\n";
 
 #define OMEGA 1.3
@@ -91,6 +92,35 @@ static PetscErrorCode Rotation_Private(PetscInt dim, PetscReal t, const PetscRea
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+#define ACCEL_OMEGA 1.
+#define ACCEL_SCALE -1.
+#define ACCEL_TIME  0.5
+
+/* Rigid rotation about the origin, v = Omega (-y, x): a_b = -Omega^2 x */
+static PetscErrorCode OriginRotation_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar u[])
+{
+  PetscFunctionBeginUser;
+  u[0] = -ACCEL_OMEGA * x[1];
+  u[1] = ACCEL_OMEGA * x[0];
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Translation v = (t, 0): a_b = (1, 0) */
+static PetscErrorCode Translation_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar u[])
+{
+  PetscFunctionBeginUser;
+  u[0] = t;
+  u[1] = 0.;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static PetscErrorCode UnitValue_Private(PetscInt dim, PetscReal t, const PetscReal x[], void *ctx, PetscScalar *value)
+{
+  PetscFunctionBeginUser;
+  *value = 1.;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 static PetscReal TwoCirclesField_Private(const PetscReal x[])
 { return x[0] * x[0] - x[1] + 0.3 * x[0] * x[1]; }
 
@@ -128,8 +158,10 @@ typedef enum {
   CASE_PERIODIC_WRAP,
   CASE_TWOCIRCLES,
   CASE_PREALLOC,
+  CASE_ACCEL_ROTATING,
+  CASE_ACCEL_TRANSLATING,
 } TestCase;
-static const char *const TestCases[] = {"dirichlet_zero", "dirichlet_rotating", "neumann", "sphere3d", "edge", "periodic", "periodic_wrap", "twocircles", "prealloc", "TestCase", "CASE_", NULL};
+static const char *const TestCases[] = {"dirichlet_zero", "dirichlet_rotating", "neumann", "sphere3d", "edge", "periodic", "periodic_wrap", "twocircles", "prealloc", "accel_rotating", "accel_translating", "TestCase", "CASE_", NULL};
 
 /* The analytic field of each case */
 static PetscReal Field_Private(TestCase tc, PetscInt dim, const PetscReal x[])
@@ -286,6 +318,70 @@ static PetscErrorCode ComparePattern_Private(DM dm, FlucaFD fd)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* The body acceleration datum g of every owned GHOST cell equals g_exact = ACCEL_SCALE (a_b . n) at its wall intercept.
+   Applied to zero, a Neumann G gives w_b g at a ghost; the same G with the unit datum gives w_b, so g is their ratio. */
+static PetscErrorCode CheckAcceleration_Private(TestCase tc, Mesh mesh, DM dm)
+{
+  FlucaFD            accel, unit;
+  Vec                zero, ya, yu, la, lu;
+  const PetscScalar *aa, *au;
+  const MeshIBGhost *ghosts, *rec;
+  PetscInt           dim, nrec, r, idx, nghost;
+  PetscReal          t, g, gex, err;
+  DMStagStencil      st;
+
+  PetscFunctionBeginUser;
+  PetscCall(DMGetDimension(dm, &dim));
+  t = tc == CASE_ACCEL_TRANSLATING ? ACCEL_TIME : 0.;
+  PetscCall(FlucaFDIBGhostCreate(mesh, 0, &accel));
+  PetscCall(FlucaFDIBGhostSetNeumannBodyAcceleration(accel, ACCEL_SCALE));
+  PetscCall(FlucaFDSetUp(accel));
+  PetscCall(FlucaFDIBGhostCreate(mesh, 0, &unit));
+  PetscCall(FlucaFDIBGhostSetNeumann(unit, UnitValue_Private, NULL, NULL, NULL));
+  PetscCall(FlucaFDSetUp(unit));
+  PetscCall(DMCreateGlobalVector(dm, &zero));
+  PetscCall(DMCreateGlobalVector(dm, &ya));
+  PetscCall(DMCreateGlobalVector(dm, &yu));
+  PetscCall(FlucaFDApply(accel, t, dm, dm, zero, ya));
+  PetscCall(FlucaFDApply(unit, t, dm, dm, zero, yu));
+  PetscCall(DMGetLocalVector(dm, &la));
+  PetscCall(DMGetLocalVector(dm, &lu));
+  PetscCall(DMGlobalToLocal(dm, ya, INSERT_VALUES, la));
+  PetscCall(DMGlobalToLocal(dm, yu, INSERT_VALUES, lu));
+  PetscCall(VecGetArrayRead(la, &aa));
+  PetscCall(VecGetArrayRead(lu, &au));
+  PetscCall(MeshIBGetNumGhosts_Internal(mesh, &nrec));
+  PetscCall(MeshIBGetGhosts_Internal(mesh, &ghosts));
+  for (r = 0; r < nrec; ++r) {
+    rec    = &ghosts[r];
+    st.loc = DMSTAG_ELEMENT;
+    st.i   = rec->i;
+    st.j   = rec->j;
+    st.k   = rec->k;
+    st.c   = 0;
+    PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &st, &idx));
+    g = PetscRealPart(aa[idx]) / PetscRealPart(au[idx]);
+    if (tc == CASE_ACCEL_ROTATING) gex = ACCEL_SCALE * (-ACCEL_OMEGA * ACCEL_OMEGA * (rec->x_w[0] * rec->normal[0] + rec->x_w[1] * rec->normal[1]));
+    else gex = ACCEL_SCALE * rec->normal[0];
+    err = PetscAbsReal(g - gex);
+    PetscCheck(err <= 1e-10, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Ghost (%" PetscInt_FMT ", %" PetscInt_FMT ", %" PetscInt_FMT "): datum %g, exact %g, error %g", rec->i, rec->j, rec->k, (double)g, (double)gex, (double)err);
+  }
+  PetscCall(VecRestoreArrayRead(lu, &au));
+  PetscCall(VecRestoreArrayRead(la, &aa));
+  PetscCall(DMRestoreLocalVector(dm, &lu));
+  PetscCall(DMRestoreLocalVector(dm, &la));
+  nghost = nrec;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &nghost, 1, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "ghost cells: %" PetscInt_FMT "\n", nghost));
+  PetscCall(PetscPrintf(PETSC_COMM_WORLD, "body acceleration data exact: yes\n"));
+  PetscCall(VecDestroy(&yu));
+  PetscCall(VecDestroy(&ya));
+  PetscCall(VecDestroy(&zero));
+  PetscCall(FlucaFDDestroy(&unit));
+  PetscCall(FlucaFDDestroy(&accel));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 int main(int argc, char **argv)
 {
   DM       dm;
@@ -327,6 +423,12 @@ int main(int argc, char **argv)
     PetscCall(AddBody_Private(mesh, Quadric_Private, &twocircs[0], TwoCirclesVelocity_Private));
     PetscCall(AddBody_Private(mesh, Quadric_Private, &twocircs[1], TwoCirclesVelocity_Private));
     break;
+  case CASE_ACCEL_ROTATING:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &circle, OriginRotation_Private));
+    break;
+  case CASE_ACCEL_TRANSLATING:
+    PetscCall(AddBody_Private(mesh, Quadric_Private, &circle, Translation_Private));
+    break;
   default:
     PetscCall(AddBody_Private(mesh, Quadric_Private, &circle, NULL));
   }
@@ -342,6 +444,7 @@ int main(int argc, char **argv)
   PetscCall(FlucaFDSetUp(ext));
 
   if (tc == CASE_PREALLOC) PetscCall(ComparePattern_Private(dm, ext));
+  else if (tc == CASE_ACCEL_ROTATING || tc == CASE_ACCEL_TRANSLATING) PetscCall(CheckAcceleration_Private(tc, mesh, dm));
   else {
     PetscCall(DMCreateGlobalVector(dm, &u));
     PetscCall(DMCreateGlobalVector(dm, &y));
@@ -433,5 +536,15 @@ int main(int argc, char **argv)
     suffix: prealloc
     nsize: 1
     args: -case prealloc
+
+  test:
+    suffix: accel_rotating
+    nsize: 1
+    args: -case accel_rotating
+
+  test:
+    suffix: accel_translating
+    nsize: 1
+    args: -case accel_translating
 
 TEST*/

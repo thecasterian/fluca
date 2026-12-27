@@ -180,6 +180,7 @@ FLUCA_EXTERN PetscErrorCode FlucaFDIBSelectGetOperand(FlucaFD, MeshIBPointType, 
 FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostCreate(Mesh, PetscInt, FlucaFD *);
 FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostSetDirichlet(FlucaFD, PetscInt);
 FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostSetNeumann(FlucaFD, FlucaFDBCValueFn *, void *, FlucaFDBCValueFn *, void *);
+FLUCA_EXTERN PetscErrorCode FlucaFDIBGhostSetNeumannBodyAcceleration(FlucaFD, PetscScalar);
 
 FLUCA_EXTERN PetscFunctionList FlucaFDList;
 FLUCA_EXTERN PetscErrorCode    FlucaFDRegister(const char[], PetscErrorCode (*)(FlucaFD));

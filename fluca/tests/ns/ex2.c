@@ -2,10 +2,16 @@
 #include <flucaphys.h>
 #include <flucasys.h>
 #include <petscdmstag.h>
+#include <fluca/private/nsimpl.h>
+
+#include "nstest.h"
 
 static const char help[] = "Test one PCABF sweep on the NS coupled system against the theory guide's error\n"
                            "With A1 = A2 = I, the Rhie-Chow and continuity rows are solved exactly and\n"
-                           "the momentum residual equals (A - I) G p'.\n";
+                           "the momentum residual equals (A - I) G p'. With -ib (the cavity with a body) and the\n"
+                           "velocity extension Ev set on PCABF, it equals (A Ev - I) G p' and vanishes on GHOST rows.\n"
+                           "Options:\n"
+                           "  -ib : add the body of nstest.h to the cavity\n";
 
 /* Lid-driven cavity: u = 1 on the top wall */
 static PetscErrorCode LidVelocity_Private(PetscInt dim, PetscReal t, const PetscReal x[], PetscInt comp, PetscScalar *val, void *ctx)
@@ -41,34 +47,41 @@ int main(int argc, char **argv)
   Phys         phys;
   NS           ns;
   SNES         snes;
-  Mat          J, M, A, G;
-  Vec          X, f, x, r, E, xp, w, Aw, Ev;
+  Mat          J, M, A, G, Evv;
+  Vec          X, f, x, r, E, xp, w, Ew, Aw, Ev, rl;
   IS           is[3];
   MatNullSpace nullspace;
   KSP          ksp;
   PC           pc;
   PhysBC       wall = {PHYS_BC_VELOCITY, NULL, NULL, NULL, NULL}, lid = {PHYS_BC_VELOCITY, LidVelocity_Private, NULL, NULL, NULL};
-  PetscInt     c_vel, c_p, c_U, xs, ys, xm, ym, nx, ny, i, j, k;
-  PetscReal    h        = 1. / 8., nrm;
+  PetscInt     c_vel, c_p, c_U, xs, ys, xm, ym, nx, ny, Nx, i, j, k, nghost = 0;
+  PetscReal    h, nrm, rghost = 0.;
+  PetscBool    ib       = PETSC_FALSE;
   const char  *names[3] = {PHYS_FIELD_VELOCITY, PHYS_FIELD_FACE_VELOCITY, PHYS_FIELD_PRESSURE};
 
   PetscFunctionBeginUser;
   PetscCall(FlucaInitialize(&argc, &argv, NULL, help));
-  PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 8, 8, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, &dm));
-  PetscCall(DMSetFromOptions(dm));
-  PetscCall(DMSetUp(dm));
-  PetscCall(DMStagSetUniformCoordinatesProduct(dm, 0., 1., 0., 1., 0., 0.));
+  PetscCall(PetscOptionsGetBool(NULL, NULL, "-ib", &ib, NULL));
+  if (ib) PetscCall(NSTestCreatePhys(2, 16, PETSC_TRUE, PETSC_FALSE, 1., PETSC_FALSE, &dm, &mesh, &phys));
+  else {
+    PetscCall(DMStagCreate2d(PETSC_COMM_WORLD, DM_BOUNDARY_NONE, DM_BOUNDARY_NONE, 8, 8, PETSC_DECIDE, PETSC_DECIDE, 0, 0, 1, DMSTAG_STENCIL_STAR, 2, NULL, NULL, &dm));
+    PetscCall(DMSetFromOptions(dm));
+    PetscCall(DMSetUp(dm));
+    PetscCall(DMStagSetUniformCoordinatesProduct(dm, 0., 1., 0., 1., 0., 0.));
 
-  PetscCall(MeshCartesianCreate(dm, &mesh));
-  PetscCall(MeshSetFromOptions(mesh));
-  PetscCall(MeshSetUp(mesh));
+    PetscCall(MeshCartesianCreate(dm, &mesh));
+    PetscCall(MeshSetFromOptions(mesh));
+    PetscCall(MeshSetUp(mesh));
 
-  PetscCall(PhysCreate(PETSC_COMM_WORLD, &phys));
-  PetscCall(PhysSetType(phys, PHYSLAMINAR));
-  PetscCall(PhysSetMesh(phys, mesh));
-  PetscCall(PhysSetViscosity(phys, 0.1));
-  for (k = 0; k < 3; ++k) PetscCall(PhysSetBoundaryCondition(phys, k, wall));
+    PetscCall(PhysCreate(PETSC_COMM_WORLD, &phys));
+    PetscCall(PhysSetType(phys, PHYSLAMINAR));
+    PetscCall(PhysSetMesh(phys, mesh));
+    PetscCall(PhysSetViscosity(phys, 0.1));
+    for (k = 0; k < 3; ++k) PetscCall(PhysSetBoundaryCondition(phys, k, wall));
+  }
   PetscCall(PhysSetBoundaryCondition(phys, 3, lid));
+  PetscCall(DMStagGetGlobalSizes(dm, &Nx, NULL, NULL));
+  h = 1. / Nx;
   PetscCall(NSCreate(PETSC_COMM_WORLD, &ns));
   PetscCall(NSSetPhys(ns, phys));
   PetscCall(NSSetTimeStepSize(ns, 0.05));
@@ -139,6 +152,7 @@ int main(int argc, char **argv)
   PetscCall(KSPGetPC(ksp, &pc));
   PetscCall(PCSetType(pc, PCABF));
   PetscCall(PCABFSetFieldIS(pc, is[0], is[1], is[2]));
+  if (ib) PetscCall(PCABFSetVelocityExtension(pc, ns->Ev));
   PetscCall(KSPSetFromOptions(ksp));
   PetscCall(DMCreateGlobalVector(sol_dm, &x));
   PetscCall(VecZeroEntries(x));
@@ -149,7 +163,7 @@ int main(int argc, char **argv)
   PetscCall(MatMult(M, x, r));
   PetscCall(VecAYPX(r, -1., f));
 
-  /* E: (A - I) G p' in the velocity rows, zero elsewhere */
+  /* E: (A - I) G p' in the velocity rows, zero elsewhere; (A Ev - I) G p' with the extension */
   PetscCall(MatCreateSubMatrix(M, is[0], is[0], MAT_INITIAL_MATRIX, &A));
   PetscCall(MatCreateSubMatrix(M, is[0], is[2], MAT_INITIAL_MATRIX, &G));
   PetscCall(MatCreateVecs(G, NULL, &w));
@@ -157,7 +171,14 @@ int main(int argc, char **argv)
   PetscCall(VecGetSubVector(x, is[2], &xp));
   PetscCall(MatMult(G, xp, w));
   PetscCall(VecRestoreSubVector(x, is[2], &xp));
-  PetscCall(MatMult(A, w, Aw));
+  if (ib) {
+    PetscCall(MatCreateSubMatrix(ns->Ev, is[0], is[0], MAT_INITIAL_MATRIX, &Evv));
+    PetscCall(VecDuplicate(w, &Ew));
+    PetscCall(MatMult(Evv, w, Ew));
+    PetscCall(MatMult(A, Ew, Aw));
+    PetscCall(VecDestroy(&Ew));
+    PetscCall(MatDestroy(&Evv));
+  } else PetscCall(MatMult(A, w, Aw));
   PetscCall(VecAXPY(Aw, -1., w));
   PetscCall(VecNorm(Aw, NORM_INFINITY, &nrm));
   PetscCheck(nrm > 1e-6, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Test is degenerate: (A - I) G p' vanishes");
@@ -168,6 +189,37 @@ int main(int argc, char **argv)
   PetscCall(VecRestoreSubVector(E, is[0], &Ev));
 
   for (k = 0; k < 3; ++k) PetscCall(CheckField_Private(is[k], names[k], r, E, 1e-10));
+
+  /* A's ghost rows annihilate extended vectors, so the momentum residual vanishes on GHOST rows */
+  if (ib) {
+    PetscCall(DMGetLocalVector(sol_dm, &rl));
+    PetscCall(DMGlobalToLocal(sol_dm, r, INSERT_VALUES, rl));
+    for (j = ys; j < ys + ym; ++j) {
+      for (i = xs; i < xs + xm; ++i) {
+        MeshIBPointType type;
+        DMStagStencil   st[2];
+        PetscScalar     val[2];
+
+        PetscCall(MeshGetIBPointType(mesh, DMSTAG_ELEMENT, i, j, 0, &type));
+        if (type != MESH_IB_GHOST) continue;
+        for (k = 0; k < 2; ++k) {
+          st[k].loc = DMSTAG_ELEMENT;
+          st[k].i   = i;
+          st[k].j   = j;
+          st[k].k   = 0;
+          st[k].c   = c_vel + k;
+        }
+        PetscCall(DMStagVecGetValuesStencil(sol_dm, rl, 2, st, val));
+        for (k = 0; k < 2; ++k) rghost = PetscMax(rghost, PetscAbsScalar(val[k]));
+        ++nghost;
+      }
+    }
+    PetscCall(DMRestoreLocalVector(sol_dm, &rl));
+    PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &rghost, 1, MPIU_REAL, MPIU_MAX, PETSC_COMM_WORLD));
+    PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &nghost, 1, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD));
+    PetscCheck(nghost > 0, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Test is degenerate: no GHOST cell");
+    PetscCheck(rghost <= 1e-10, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Momentum residual %g on GHOST rows exceeds tolerance 1e-10", (double)rghost);
+  }
 
   PetscCall(VecDestroy(&E));
   PetscCall(VecDestroy(&Aw));
@@ -193,6 +245,12 @@ int main(int argc, char **argv)
     suffix: abf_sweep
     nsize: 1
     args: -abf_momentum_ksp_type preonly -abf_momentum_pc_type lu -abf_schur_ksp_type preonly -abf_schur_pc_type lu -abf_schur_pc_factor_shift_type nonzero
+    output_file: output/empty.out
+
+  test:
+    suffix: abf_sweep_ib
+    nsize: 1
+    args: -ib -stag_grid_x 16 -stag_grid_y 16 -abf_momentum_ksp_type preonly -abf_momentum_pc_type lu -abf_schur_ksp_type preonly -abf_schur_pc_type lu -abf_schur_pc_factor_shift_type nonzero
     output_file: output/empty.out
 
 TEST*/

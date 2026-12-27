@@ -1,0 +1,10 @@
+FLUID cells: 1672
+GHOST cells: 48
+SOLID cells: 8
+u_x first GHOST: 31
+u_x first SOLID: 1
+U_x first SOLID face: 1
+p first GHOST not pinned: 31
+pinned row nonzeros: 1
+formjacobian: ok
+ghost row unchanged by dt: ok

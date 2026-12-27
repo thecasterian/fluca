@@ -39,6 +39,7 @@ PetscErrorCode NSCreate(MPI_Comm comm, NS *ns)
   n->x                 = NULL;
   n->nullspace         = NULL;
   n->outflow_dir       = -1;
+  n->pin_row           = -1;
   n->errorifstepfailed = PETSC_TRUE;
   n->reason            = NS_CONVERGED_ITERATING;
   n->setupcalled       = PETSC_FALSE;
@@ -163,9 +164,27 @@ static PetscErrorCode GetOutflowDirection_Private(NS ns, PetscInt *dir)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* With immersed bodies: no outflow face yet. The ghost-cell fit width per rank is checked by the Mesh. A body closer than
+   two cells to a non-periodic domain wall is not checked: the one-sided pressure gradient closure at the wall would read
+   a SOLID cell (p' = 0), so keep bodies at least two cells away from such walls. */
+static PetscErrorCode CheckBodies_Private(NS ns)
+{
+  PetscInt nb;
+  Mesh     mesh;
+
+  PetscFunctionBegin;
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
+  PetscCall(MeshGetNumBodies(mesh, &nb));
+  if (!nb) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCheck(ns->outflow_dir < 0, PetscObjectComm((PetscObject)ns), PETSC_ERR_SUP, "NS does not support immersed bodies with an outflow boundary yet");
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* The pressure null space from the boundary condition types. Velocity boundaries and periodic directions do not
    prescribe the pressure, so without an outflow face the pressure is determined up to a constant and the null space
-   is the constant pressure. An outflow face prescribes it, and there is no null space. */
+   is the constant pressure. An outflow face prescribes it, and there is no null space. With bodies (has_ib) the
+   singular system is generically inconsistent, so there is no null space either: a pinned GHOST pressure row
+   (SetPin_Private()) makes it nonsingular. */
 static PetscErrorCode CreateNullSpace_Private(NS ns)
 {
   IS       is_p;
@@ -174,7 +193,7 @@ static PetscErrorCode CreateNullSpace_Private(NS ns)
   DM       dm;
 
   PetscFunctionBegin;
-  if (ns->outflow_dir >= 0) PetscFunctionReturn(PETSC_SUCCESS);
+  if (ns->outflow_dir >= 0 || ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(PhysGetFieldIS(ns->phys, PHYS_FIELD_PRESSURE, &is_p));
   PetscCall(DMCreateGlobalVector(dm, &nullvec));
@@ -185,6 +204,67 @@ static PetscErrorCode CreateNullSpace_Private(NS ns)
   PetscCall(VecRestoreSubVector(nullvec, is_p, &sub));
   PetscCall(MatNullSpaceCreate(PetscObjectComm((PetscObject)ns), PETSC_FALSE, 1, &nullvec, &ns->nullspace));
   PetscCall(VecDestroy(&nullvec));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* With bodies (has_ib), the pinned row: the GHOST pressure cell first in the natural order, lexicographic by (k, j, i)
+   with i fastest, so that the choice does not depend on the rank count. pin and pin_row are set on every rank,
+   pin_owned on the rank that owns the row. */
+static PetscErrorCode SetPin_Private(NS ns)
+{
+  ISLocalToGlobalMapping ltog;
+  MeshIBPointType        type;
+  PetscInt               dim, c_p, N[3], xs, ys, zs, xm, ym, zm, i, j, k, key, kmin = PETSC_INT_MAX, best[4] = {-1, -1, -1, -1};
+  DMStagStencil          st;
+  DM                     dm;
+  Mesh                   mesh;
+
+  PetscFunctionBegin;
+  if (!ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
+  PetscCall(DMGetDimension(dm, &dim));
+  PetscCall(PhysGetField(ns->phys, PHYS_FIELD_PRESSURE, NULL, &c_p, NULL));
+  PetscCall(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+  PetscCall(DMStagGetCorners(dm, &xs, &ys, &zs, &xm, &ym, &zm, NULL, NULL, NULL));
+  if (dim < 3) {
+    zs = 0;
+    zm = 1;
+  }
+  for (k = zs; k < zs + zm; ++k) {
+    for (j = ys; j < ys + ym; ++j) {
+      for (i = xs; i < xs + xm; ++i) {
+        PetscCall(MeshGetIBPointType(mesh, DMSTAG_ELEMENT, i, j, k, &type));
+        if (type != MESH_IB_GHOST) continue;
+        key = (k * N[1] + j) * N[0] + i;
+        if (key >= kmin) continue;
+        kmin    = key;
+        best[0] = i;
+        best[1] = j;
+        best[2] = k;
+      }
+    }
+  }
+  key = kmin;
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &kmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)ns)));
+  ns->pin_owned = key == kmin;
+  st.loc        = DMSTAG_ELEMENT;
+  st.c          = c_p;
+  if (ns->pin_owned) {
+    st.i = best[0];
+    st.j = best[1];
+    st.k = best[2];
+    PetscCall(DMGetLocalToGlobalMapping(dm, &ltog));
+    PetscCall(DMStagStencilToIndexLocal(dm, dim, 1, &st, &best[3]));
+    PetscCall(ISLocalToGlobalMappingApply(ltog, 1, &best[3], &best[3]));
+  } else best[0] = best[1] = best[2] = -1;
+  /* Only the owner has entries >= 0 */
+  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, best, 4, MPIU_INT, MPI_MAX, PetscObjectComm((PetscObject)ns)));
+  st.i        = best[0];
+  st.j        = best[1];
+  st.k        = best[2];
+  ns->pin     = st;
+  ns->pin_row = best[3];
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -227,8 +307,11 @@ PetscErrorCode NSSetUp(NS ns)
   PetscCheck(sw >= 2, PetscObjectComm((PetscObject)ns), PETSC_ERR_ARG_OUTOFRANGE, "NS requires a base DM stencil width of at least 2, got %" PetscInt_FMT, sw);
 
   PetscCall(GetOutflowDirection_Private(ns, &ns->outflow_dir));
-  PetscCall(CreateNullSpace_Private(ns));
+  PetscCall(CheckBodies_Private(ns));
   PetscCall(NSSetUpSpatialOperators_Internal(ns));
+  /* After the spatial operators, which decide has_ib */
+  PetscCall(CreateNullSpace_Private(ns));
+  PetscCall(SetPin_Private(ns));
 
   PetscCall(PhysCreateSolutionVector(ns->phys, &ns->sol));
   PetscCall(VecZeroEntries(ns->sol));
@@ -241,6 +324,8 @@ PetscErrorCode NSSetUp(NS ns)
   PetscTryTypeMethod(ns, setup);
   PetscCall(NSCreateMatrix_Internal(ns, FillJacobianPattern_Private, NULL, &ns->J));
   PetscCall(MatSetNullSpace(ns->J, ns->nullspace));
+  /* NSFormJacobian() zeros the pinned row in place, so that later copies into J keep the pattern */
+  if (ns->has_ib) PetscCall(MatSetOption(ns->J, MAT_KEEP_NONZERO_PATTERN, PETSC_TRUE));
 
   PetscCall(NSGetSNES(ns, &snes));
   PetscCall(SNESSetPicard(snes, ns->r, FormFunction_Private, ns->J, ns->J, FormJacobian_Private, ns));
@@ -256,6 +341,7 @@ PetscErrorCode NSSetUp(NS ns)
     PetscCall(NSGetField(ns, PHYS_FIELD_FACE_VELOCITY, &is_U));
     PetscCall(NSGetField(ns, PHYS_FIELD_PRESSURE, &is_p));
     PetscCall(PCABFSetFieldIS(pc, is_vel, is_U, is_p));
+    if (ns->has_ib) PetscCall(PCABFSetVelocityExtension(pc, ns->Ev));
   }
 
   PetscCall(PetscLogEventEnd(NS_SetUp, (PetscObject)ns, 0, 0, 0));
@@ -312,18 +398,30 @@ PetscErrorCode NSFormJacobian(NS ns, Vec x, Mat J)
   }
   PetscCall(PetscLogEventBegin(NS_FormJacobian, ns, x, J, NULL));
   PetscUseTypeMethod(ns, formjacobian, x, J);
+  /* With bodies, the pinned GHOST pressure row becomes p'_k = 0 */
+  if (ns->pin_row >= 0) PetscCall(MatZeroRows(J, ns->pin_owned ? 1 : 0, &ns->pin_row, 1., NULL, NULL));
   PetscCall(PetscLogEventEnd(NS_FormJacobian, ns, x, J, NULL));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 PetscErrorCode NSFormFunction(NS ns, Vec x, Vec f)
 {
+  PetscScalar *arr;
+  PetscInt     rstart;
+
   PetscFunctionBegin;
   PetscValidHeaderSpecific(ns, NS_CLASSID, 1);
   if (x) PetscValidHeaderSpecific(x, VEC_CLASSID, 2);
   PetscValidHeaderSpecific(f, VEC_CLASSID, 3);
   PetscCall(PetscLogEventBegin(NS_FormFunction, ns, x, f, NULL));
   PetscUseTypeMethod(ns, formfunction, x, f);
+  /* With bodies, the pinned GHOST pressure row is p'_k = 0, matching NSFormJacobian() */
+  if (ns->pin_owned) {
+    PetscCall(VecGetOwnershipRange(f, &rstart, NULL));
+    PetscCall(VecGetArray(f, &arr));
+    arr[ns->pin_row - rstart] = 0.;
+    PetscCall(VecRestoreArray(f, &arr));
+  }
   PetscCall(PetscLogEventEnd(NS_FormFunction, ns, x, f, NULL));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

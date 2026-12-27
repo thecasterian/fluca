@@ -11,6 +11,9 @@ typedef struct {
   FlucaFD   fd_conv[PHYS_MAX_DIM];                     /* (dt/2) sum_e d/dx_e(...) */
   FlucaFD   fd_visc[PHYS_MAX_DIM];                     /* (dt/(2 rho)) fd_laplacian[d] */
   FlucaFD   fd_grad[PHYS_MAX_DIM];                     /* (dt/rho) fd_grad_p[d] */
+  FlucaFD   fd_visc_ib[PHYS_MAX_DIM];                  /* Sel(fd_visc[d], NULL, NULL); NULL without IB */
+  FlucaFD   fd_conv_ib[PHYS_MAX_DIM];                  /* Sel(fd_conv[d], NULL, NULL); NULL without IB */
+  FlucaFD   fd_grad_ib[PHYS_MAX_DIM];                  /* Sel(fd_grad[d], NULL, NULL); NULL without IB */
   FlucaFD   fd_E;                                      /* linear extrapolation of the cell pressure to the outflow faces; NULL without */
   Mat       Jconst;                                    /* Jacobian blocks that depend only on dt and rho; NULL until built */
   PetscReal dt_const, rho_const;                       /* dt and rho Jconst was assembled with */
@@ -72,7 +75,7 @@ static PetscErrorCode AddScaledMatrix_Private(Mat M, Mat A, PetscScalar scale)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* f_d += scale * body_force_d(t) at every cell center */
+/* f_d += scale * body_force_d(t) at every FLUID cell center (every cell center without bodies) */
 static PetscErrorCode AddBodyForce_Private(NS ns, PetscReal t, PetscReal scale, Vec f)
 {
   const PetscScalar **arrc[3] = {NULL, NULL, NULL};
@@ -80,11 +83,13 @@ static PetscErrorCode AddBodyForce_Private(NS ns, PetscReal t, PetscReal scale, 
   void               *bodyforce_ctx;
   PetscInt            dim, c_vel, xs, ys, zs, xm, ym, zm, slot_elem, i, j, k, d;
   DM                  dm;
+  Mesh                mesh;
 
   PetscFunctionBegin;
   PetscCall(PhysGetBodyForce(ns->phys, &bodyforce, &bodyforce_ctx));
   if (!bodyforce) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
+  PetscCall(PhysGetMesh(ns->phys, &mesh));
   PetscCall(DMGetDimension(dm, &dim));
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_VELOCITY, NULL, &c_vel, NULL));
   PetscCall(DMStagGetProductCoordinateLocationSlot(dm, DMSTAG_ELEMENT, &slot_elem));
@@ -97,11 +102,14 @@ static PetscErrorCode AddBodyForce_Private(NS ns, PetscReal t, PetscReal scale, 
   for (k = zs; k < zs + zm; k++) {
     for (j = ys; j < ys + ym; j++) {
       for (i = xs; i < xs + xm; i++) {
-        PetscReal     coords[3] = {0., 0., 0.};
-        PetscScalar   force[3];
-        PetscScalar   v;
-        DMStagStencil row;
+        PetscReal       coords[3] = {0., 0., 0.};
+        PetscScalar     force[3];
+        PetscScalar     v;
+        DMStagStencil   row;
+        MeshIBPointType type;
 
+        PetscCall(MeshGetIBPointType(mesh, DMSTAG_ELEMENT, i, j, k, &type));
+        if (type != MESH_IB_FLUID) continue;
         coords[0] = PetscRealPart(arrc[0][i][slot_elem]);
         coords[1] = PetscRealPart(arrc[1][j][slot_elem]);
         if (dim == 3) coords[2] = PetscRealPart(arrc[2][k][slot_elem]);
@@ -186,7 +194,8 @@ static PetscErrorCode AddOutflowRHS_Private(NS ns, Vec q, Vec f)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* Set the scales of the time-discrete operators from the current dt and density */
+/* Set the scales of the time-discrete operators from the current dt and density, and with bodies the scale -rho of the
+   wall acceleration datum of the pressure ghosts */
 static PetscErrorCode SetTimeScales_Private(NS ns)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
@@ -203,6 +212,7 @@ static PetscErrorCode SetTimeScales_Private(NS ns)
     PetscCall(FlucaFDScaleSetConstant(cn->fd_conv[d], ns->dt / 2.));
     PetscCall(FlucaFDScaleSetConstant(cn->fd_grad[d], ns->dt / rho));
   }
+  if (ns->has_ib) PetscCall(FlucaFDIBGhostSetNeumannBodyAcceleration(ns->fd_ibghost_p, -rho));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -329,18 +339,32 @@ static PetscErrorCode NSSetUp_CNLinear(NS ns)
     PetscCall(FlucaFDDestroy(&sum));
     for (e = 0; e < 2 * dim; e++) PetscCall(FlucaFDDestroy(&terms[e]));
   }
+
+  /* With bodies, the time-scaled velocity blocks act on FLUID rows only; their scales are still set on the operands */
+  if (ns->has_ib) {
+    for (d = 0; d < dim; d++) {
+      PetscCall(FlucaFDIBSelectCreate(cn->fd_visc[d], NULL, NULL, &cn->fd_visc_ib[d]));
+      PetscCall(FlucaFDSetUp(cn->fd_visc_ib[d]));
+      PetscCall(FlucaFDIBSelectCreate(cn->fd_conv[d], NULL, NULL, &cn->fd_conv_ib[d]));
+      PetscCall(FlucaFDSetUp(cn->fd_conv_ib[d]));
+      PetscCall(FlucaFDIBSelectCreate(cn->fd_grad[d], NULL, NULL, &cn->fd_grad_ib[d]));
+      PetscCall(FlucaFDSetUp(cn->fd_grad_ib[d]));
+    }
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 /* Assemble the blocks of the Jacobian that depend only on dt and rho into Jconst, unless it already
    holds them for the current dt and rho. Jconst is a duplicate of ns->J, so it has the Jacobian
    pattern (every location formjacobian can insert); inserting outside it is an error. The time-step
-   scales are set here too, so Jconst is correct even before the first step. */
+   scales are set here too, so Jconst is correct even before the first step. With bodies, the unscaled ghost part of
+   the velocity rows is here too, and each block is its IB-selected form where it has one. */
 static PetscErrorCode AssembleConstantBlocks_Private(NS ns)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
   PetscScalar  rho;
   PetscInt     dim, c_vel, c_U, d, e;
+  PetscBool    ib = ns->has_ib;
   DM           dm;
 
   PetscFunctionBegin;
@@ -357,14 +381,15 @@ static PetscErrorCode AssembleConstantBlocks_Private(NS ns)
   } else PetscCall(MatZeroEntries(cn->Jconst));
   for (d = 0; d < dim; d++) {
     PetscCall(AddIdentity_Private(dm, cn->Jconst, DMSTAG_ELEMENT, c_vel + d));
-    PetscCall(FlucaFDGetOperator(cn->fd_grad[d], dm, dm, cn->Jconst));
+    PetscCall(FlucaFDGetOperator(ib ? cn->fd_grad_ib[d] : cn->fd_grad[d], dm, dm, cn->Jconst));
+    if (ib) PetscCall(FlucaFDGetOperator(ns->fd_ibrows_v[d], dm, dm, cn->Jconst));
   }
   for (e = 0; e < dim; e++) {
     PetscCall(AddIdentity_Private(dm, cn->Jconst, face_loc[e], c_U));
-    PetscCall(FlucaFDGetOperator(ns->fd_negT[e], dm, dm, cn->Jconst));
+    PetscCall(FlucaFDGetOperator(ib ? ns->fd_negT_ib[e] : ns->fd_negT[e], dm, dm, cn->Jconst));
   }
   PetscCall(AddScaledMatrix_Private(cn->Jconst, ns->negR, ns->dt / rho));
-  PetscCall(FlucaFDGetOperator(ns->fd_D, dm, dm, cn->Jconst));
+  PetscCall(FlucaFDGetOperator(ib ? ns->fd_D_ib : ns->fd_D, dm, dm, cn->Jconst));
   PetscCall(MatAssemblyBegin(cn->Jconst, MAT_FINAL_ASSEMBLY));
   PetscCall(MatAssemblyEnd(cn->Jconst, MAT_FINAL_ASSEMBLY));
   cn->dt_const  = ns->dt;
@@ -377,6 +402,7 @@ static PetscErrorCode NSJacobianPattern_CNLinear(NS ns, Mat M)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
   PetscInt     dim, c_vel, c_U, d, e;
+  PetscBool    ib = ns->has_ib;
   DM           dm;
 
   PetscFunctionBegin;
@@ -386,17 +412,18 @@ static PetscErrorCode NSJacobianPattern_CNLinear(NS ns, Mat M)
   PetscCall(PhysGetField(ns->phys, PHYS_FIELD_FACE_VELOCITY, NULL, &c_U, NULL));
   for (d = 0; d < dim; d++) {
     PetscCall(AddIdentity_Private(dm, M, DMSTAG_ELEMENT, c_vel + d));
-    PetscCall(FlucaFDGetOperatorPattern(cn->fd_grad[d], dm, dm, M));
-    PetscCall(FlucaFDGetOperatorPattern(cn->fd_visc[d], dm, dm, M));
-    PetscCall(FlucaFDGetOperatorPattern(cn->fd_conv[d], dm, dm, M));
+    PetscCall(FlucaFDGetOperatorPattern(ib ? cn->fd_grad_ib[d] : cn->fd_grad[d], dm, dm, M));
+    PetscCall(FlucaFDGetOperatorPattern(ib ? cn->fd_visc_ib[d] : cn->fd_visc[d], dm, dm, M));
+    PetscCall(FlucaFDGetOperatorPattern(ib ? cn->fd_conv_ib[d] : cn->fd_conv[d], dm, dm, M));
+    if (ib) PetscCall(FlucaFDGetOperatorPattern(ns->fd_ibrows_v[d], dm, dm, M));
   }
   for (e = 0; e < dim; e++) {
     PetscCall(AddIdentity_Private(dm, M, face_loc[e], c_U));
-    PetscCall(FlucaFDGetOperatorPattern(ns->fd_negT[e], dm, dm, M));
+    PetscCall(FlucaFDGetOperatorPattern(ib ? ns->fd_negT_ib[e] : ns->fd_negT[e], dm, dm, M));
   }
   PetscCall(AddScaledMatrix_Private(M, ns->negR, 1.));
   PetscCall(AddOutflowValue_Private(ns, 1., M));
-  PetscCall(FlucaFDGetOperatorPattern(ns->fd_D, dm, dm, M));
+  PetscCall(FlucaFDGetOperatorPattern(ib ? ns->fd_D_ib : ns->fd_D, dm, dm, M));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -406,7 +433,13 @@ static PetscErrorCode NSJacobianPattern_CNLinear(NS ns, Mat M)
    continuity rows     [0  D  0  ]
    Everything but the viscous and convective parts of A is copied from Jconst, which is rebuilt only
    when dt or rho changes. On the outflow faces, the part of -R through the boundary value p'_b carries mu, so it is
-   not in Jconst either. J must have the pattern of NSJacobianPattern_CNLinear(). */
+   not in Jconst either. With bodies (has_ib), the rows above are FLUID rows, and GHOST and SOLID points have
+                       GHOST                           SOLID
+   velocity rows       u_g - sum w_k u_k (unscaled)    u = 0
+   face rows           (faces are never GHOST)         U = 0
+   pressure rows       p'_g - sum w_k p'_k             p' = 0
+   NSFormJacobian() then replaces the pinned GHOST pressure row by p'_k = 0. J must have the pattern of
+   NSJacobianPattern_CNLinear(). */
 static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
@@ -419,8 +452,8 @@ static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
   PetscCall(AssembleConstantBlocks_Private(ns));
   PetscCall(MatCopy(cn->Jconst, J, SAME_NONZERO_PATTERN));
   for (d = 0; d < dim; d++) {
-    PetscCall(FlucaFDGetOperator(cn->fd_visc[d], dm, dm, J));
-    PetscCall(FlucaFDGetOperator(cn->fd_conv[d], dm, dm, J));
+    PetscCall(FlucaFDGetOperator(ns->has_ib ? cn->fd_visc_ib[d] : cn->fd_visc[d], dm, dm, J));
+    PetscCall(FlucaFDGetOperator(ns->has_ib ? cn->fd_conv_ib[d] : cn->fd_conv[d], dm, dm, J));
   }
   if (ns->outflow_dir >= 0) {
     PetscScalar rho, mu;
@@ -441,7 +474,14 @@ static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
                the outflow p' condition p'_b = (B/2) u^{n+1} + (B/2) u^n - E q, B = -mu sum_t d/dx_t and E the extrapolation
                of the cell pressure to the face, so that p^{n+1/2} = B (u^n + u^{n+1}) / 2 there whatever the error in q:
                - (dt/rho) a_b [(B/2) u^n at t + (boundary part of (B/2) u at t + dt) - E q], a_b the weight of p'_b
-   continuity: zero */
+   continuity: zero
+   With bodies (has_ib), the terms above go to FLUID rows only, through the wrapped operators and fd_fluid_v, and
+                       GHOST                                     SOLID
+   velocity rows       w_b g_d(t + dt), the wall data of G_D,d   0
+   face rows           (faces are never GHOST)                   0
+   pressure rows       -[(I - G_N) q] with the datum at           0
+                       t + dt/2, on the total pressure
+   NSFormFunction() then zeros the pinned GHOST pressure row. */
 static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
 {
   NS_CNLinear *cn = (NS_CNLinear *)ns->data;
@@ -450,6 +490,7 @@ static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
   PetscInt     dim, d, e;
   Vec          q, tmp, fv, uv;
   IS           is_vel;
+  FlucaFD      visc;
   DM           dm;
 
   PetscFunctionBegin;
@@ -461,33 +502,48 @@ static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
   PetscCall(VecZeroEntries(f));
   PetscCall(DMGetGlobalVector(dm, &tmp));
   for (d = 0; d < dim; d++) {
+    visc = ns->has_ib ? cn->fd_visc_ib[d] : cn->fd_visc[d];
     PetscCall(VecZeroEntries(tmp));
-    PetscCall(FlucaFDApply(cn->fd_visc[d], t, dm, dm, ns->sol0, tmp));
+    PetscCall(FlucaFDApply(visc, t, dm, dm, ns->sol0, tmp));
     PetscCall(VecAXPY(f, -1., tmp));
     PetscCall(VecZeroEntries(tmp));
-    PetscCall(FlucaFDApply(cn->fd_grad[d], t, dm, dm, q, tmp));
+    PetscCall(FlucaFDApply(ns->has_ib ? cn->fd_grad_ib[d] : cn->fd_grad[d], t, dm, dm, q, tmp));
     PetscCall(VecAXPY(f, -1., tmp));
     PetscCall(VecZeroEntries(tmp));
-    PetscCall(FlucaFDApply(cn->fd_visc[d], t + dt, dm, dm, ns->zero, tmp));
+    PetscCall(FlucaFDApply(visc, t + dt, dm, dm, ns->zero, tmp));
     PetscCall(VecAXPY(f, -1., tmp));
     PetscCall(VecZeroEntries(tmp));
-    PetscCall(FlucaFDApply(cn->fd_conv[d], t + dt, dm, dm, ns->zero, tmp));
+    PetscCall(FlucaFDApply(ns->has_ib ? cn->fd_conv_ib[d] : cn->fd_conv[d], t + dt, dm, dm, ns->zero, tmp));
     PetscCall(VecAXPY(f, -1., tmp));
+    if (ns->has_ib) {
+      PetscCall(VecZeroEntries(tmp));
+      PetscCall(FlucaFDApply(ns->fd_ibrows_v[d], t + dt, dm, dm, ns->zero, tmp));
+      PetscCall(VecAXPY(f, -1., tmp));
+    }
   }
   for (e = 0; e < dim; e++) {
     PetscCall(VecZeroEntries(tmp));
-    PetscCall(FlucaFDApply(ns->fd_negT[e], t + dt, dm, dm, ns->zero, tmp));
+    PetscCall(FlucaFDApply(ns->has_ib ? ns->fd_negT_ib[e] : ns->fd_negT[e], t + dt, dm, dm, ns->zero, tmp));
+    PetscCall(VecAXPY(f, -1., tmp));
+  }
+  if (ns->has_ib) {
+    PetscCall(VecZeroEntries(tmp));
+    PetscCall(FlucaFDApply(ns->fd_ibrows_p, t + dt / 2., dm, dm, q, tmp));
     PetscCall(VecAXPY(f, -1., tmp));
   }
   PetscCall(DMRestoreGlobalVector(dm, &tmp));
   if (ns->outflow_dir >= 0) PetscCall(AddOutflowRHS_Private(ns, q, f));
 
-  PetscCall(NSGetField(ns, PHYS_FIELD_VELOCITY, &is_vel));
-  PetscCall(VecGetSubVector(f, is_vel, &fv));
-  PetscCall(VecGetSubVector(ns->sol0, is_vel, &uv));
-  PetscCall(VecAXPY(fv, 1., uv));
-  PetscCall(VecRestoreSubVector(ns->sol0, is_vel, &uv));
-  PetscCall(VecRestoreSubVector(f, is_vel, &fv));
+  if (ns->has_ib) {
+    for (d = 0; d < dim; d++) PetscCall(FlucaFDApply(ns->fd_fluid_v[d], t, dm, dm, ns->sol0, f));
+  } else {
+    PetscCall(NSGetField(ns, PHYS_FIELD_VELOCITY, &is_vel));
+    PetscCall(VecGetSubVector(f, is_vel, &fv));
+    PetscCall(VecGetSubVector(ns->sol0, is_vel, &uv));
+    PetscCall(VecAXPY(fv, 1., uv));
+    PetscCall(VecRestoreSubVector(ns->sol0, is_vel, &uv));
+    PetscCall(VecRestoreSubVector(f, is_vel, &fv));
+  }
 
   PetscCall(AddBodyForce_Private(ns, t + dt / 2., dt / PetscRealPart(rho), f));
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -502,6 +558,8 @@ static PetscErrorCode NSStep_CNLinear(NS ns)
   PetscInt     k;
 
   PetscFunctionBegin;
+  /* The initial state may not satisfy the ghost relations, and FLUID rows read GHOST values */
+  if (ns->step == 0) PetscCall(NSIBExtendState_Internal(ns, ns->sol0));
   PetscCall(UpdateOperators_Private(ns));
   PetscCall(SNESSolve(ns->snes, NULL, ns->x));
   PetscCall(NSCheckDiverged(ns));
@@ -545,6 +603,9 @@ static PetscErrorCode NSDestroy_CNLinear(NS ns)
 
   PetscFunctionBegin;
   for (d = 0; d < PHYS_MAX_DIM; d++) {
+    PetscCall(FlucaFDDestroy(&cn->fd_grad_ib[d]));
+    PetscCall(FlucaFDDestroy(&cn->fd_conv_ib[d]));
+    PetscCall(FlucaFDDestroy(&cn->fd_visc_ib[d]));
     PetscCall(FlucaFDDestroy(&cn->fd_conv[d]));
     PetscCall(FlucaFDDestroy(&cn->fd_grad[d]));
     PetscCall(FlucaFDDestroy(&cn->fd_visc[d]));

@@ -3,9 +3,12 @@
 
 #define FLUCAFD_IBGHOST_MAX_TERMS  10    /* full quadratic in 3D */
 #define FLUCAFD_IBGHOST_PIVOT_RTOL 1e-12 /* pivot below this times the largest entry: singular fit */
+#define FLUCAFD_IBGHOST_GRAD_STEP  1e-3  /* step of the central difference of the body velocity, relative to the cell width */
 
 typedef struct {
   PetscBool         neumann;                 /* wall condition: Dirichlet (body velocity) or Neumann */
+  PetscBool         accel;                   /* Neumann: the datum is accel_scale (a_b . n), a_b the body acceleration */
+  PetscScalar       accel_scale;             /* scale of the body acceleration datum */
   PetscInt          vel_comp;                /* Dirichlet: body velocity component */
   FlucaFDBCValueFn *fn;                      /* Neumann: n . grad u at the wall (NULL = zero) */
   void             *fn_ctx;                  /* user context for fn */
@@ -83,33 +86,44 @@ static void SolvePivoted_Private(PetscInt n, PetscReal A[], PetscReal b[], Petsc
   *ok = PETSC_TRUE;
 }
 
-/* Weights of a ghost record: the equality-constrained least-squares quadratic q through the fit nodes, with q(x_w) = g
-   (Dirichlet) or n . grad q(x_w) = g (Neumann), evaluated at the ghost centre: value = sum_k w_k u_k + w_b g. With Phi the
-   monomials at the nodes and c the constraint row, solve [[Phi^T Phi, c], [c^T, 0]] [y; mu] = [phi(x_g); 0], then
-   w = Phi y and w_b = mu. *ok is false when the system is singular. */
-static PetscErrorCode ComputeWeights_Private(FlucaFD fd, const MeshIBGhost *rec, PetscReal w[], PetscBool *ok)
+/* The ghost's smallest cell width */
+static PetscErrorCode CellWidth_Private(FlucaFD fd, const MeshIBGhost *rec, PetscReal *h)
 {
-  FlucaFD_IBGhost      *ibg     = (FlucaFD_IBGhost *)fd->data;
   const PetscInt        p[3]    = {rec->i, rec->j, rec->k};
   DMStagStencilLocation face[3] = {DMSTAG_LEFT, DMSTAG_DOWN, DMSTAG_BACK};
-  PetscInt              dim     = fd->dim, m, n, a, b, d, q[3];
-  PetscReal             xg[3], x[3], y[3], lo[3], hi[3], h = PETSC_MAX_REAL;
-  PetscReal             f[FLUCAFD_IBGHOST_MAX_TERMS], g[FLUCAFD_IBGHOST_MAX_TERMS][3], cst[FLUCAFD_IBGHOST_MAX_TERMS];
-  PetscReal             Phi[MESH_IB_MAX_NEIGHBORS][FLUCAFD_IBGHOST_MAX_TERMS];
-  PetscReal             K[(FLUCAFD_IBGHOST_MAX_TERMS + 1) * (FLUCAFD_IBGHOST_MAX_TERMS + 1)], rhs[FLUCAFD_IBGHOST_MAX_TERMS + 1], sol[FLUCAFD_IBGHOST_MAX_TERMS + 1];
+  PetscInt              d, q[3];
+  PetscReal             lo[3], hi[3];
 
   PetscFunctionBegin;
-  /* h: the ghost's smallest cell width */
-  for (d = 0; d < dim; ++d) {
+  *h = PETSC_MAX_REAL;
+  for (d = 0; d < fd->dim; ++d) {
     q[0] = p[0];
     q[1] = p[1];
     q[2] = p[2];
     PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, face[d], q[0], q[1], q[2], lo));
     ++q[d];
     PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, face[d], q[0], q[1], q[2], hi));
-    h = PetscMin(h, hi[d] - lo[d]);
+    *h = PetscMin(*h, hi[d] - lo[d]);
   }
-  PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, DMSTAG_ELEMENT, p[0], p[1], p[2], xg));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Weights of a ghost record: the equality-constrained least-squares quadratic q through the fit nodes, with q(x_w) = g
+   (Dirichlet) or n . grad q(x_w) = g (Neumann), evaluated at the ghost centre: value = sum_k w_k u_k + w_b g. With Phi the
+   monomials at the nodes and c the constraint row, solve [[Phi^T Phi, c], [c^T, 0]] [y; mu] = [phi(x_g); 0], then
+   w = Phi y and w_b = mu. *ok is false when the system is singular. */
+static PetscErrorCode ComputeWeights_Private(FlucaFD fd, const MeshIBGhost *rec, PetscReal w[], PetscBool *ok)
+{
+  FlucaFD_IBGhost *ibg = (FlucaFD_IBGhost *)fd->data;
+  PetscInt         dim = fd->dim, m, n, a, b, d;
+  PetscReal        xg[3], x[3], y[3], h;
+  PetscReal        f[FLUCAFD_IBGHOST_MAX_TERMS], g[FLUCAFD_IBGHOST_MAX_TERMS][3], cst[FLUCAFD_IBGHOST_MAX_TERMS];
+  PetscReal        Phi[MESH_IB_MAX_NEIGHBORS][FLUCAFD_IBGHOST_MAX_TERMS];
+  PetscReal        K[(FLUCAFD_IBGHOST_MAX_TERMS + 1) * (FLUCAFD_IBGHOST_MAX_TERMS + 1)], rhs[FLUCAFD_IBGHOST_MAX_TERMS + 1], sol[FLUCAFD_IBGHOST_MAX_TERMS + 1];
+
+  PetscFunctionBegin;
+  PetscCall(CellWidth_Private(fd, rec, &h));
+  PetscCall(MeshIBGetPointCoordinate_Internal(fd->mesh, DMSTAG_ELEMENT, rec->i, rec->j, rec->k, xg));
 
   /* Monomials at the fit nodes, whose coordinates carry the periodic shifts */
   m = 0;
@@ -263,6 +277,35 @@ static PetscErrorCode FlucaFDGetStencilRaw_IBGhost(FlucaFD fd, PetscInt i, Petsc
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/* g = accel_scale (a_b . n) at the wall intercept of rec, with a_b = dv_b/dt + (v_b . grad) v_b the Lagrangian
+   acceleration of the ghost's body. grad v_b is a central difference with step FLUCAFD_IBGHOST_GRAD_STEP times the
+   ghost's smallest cell width, exact for rigid motion up to rounding. */
+static PetscErrorCode BodyAccelerationDatum_Private(FlucaFD fd, const MeshIBGhost *rec, PetscReal t, PetscScalar *g)
+{
+  FlucaFD_IBGhost *ibg = (FlucaFD_IBGhost *)fd->data;
+  PetscInt         dim = fd->dim, d, e;
+  PetscReal        h, xp[3], xm[3];
+  PetscScalar      a[3], v[3], vp[3], vm[3];
+
+  PetscFunctionBegin;
+  PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, rec->body, t, rec->x_w, PETSC_TRUE, a));
+  PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, rec->body, t, rec->x_w, PETSC_FALSE, v));
+  PetscCall(CellWidth_Private(fd, rec, &h));
+  h *= FLUCAFD_IBGHOST_GRAD_STEP;
+  for (e = 0; e < dim; ++e) {
+    for (d = 0; d < 3; ++d) xp[d] = xm[d] = rec->x_w[d];
+    xp[e] += h;
+    xm[e] -= h;
+    PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, rec->body, t, xp, PETSC_FALSE, vp));
+    PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, rec->body, t, xm, PETSC_FALSE, vm));
+    for (d = 0; d < dim; ++d) a[d] += v[e] * (vp[d] - vm[d]) / (2. * h);
+  }
+  *g = 0.;
+  for (d = 0; d < dim; ++d) *g += a[d] * rec->normal[d];
+  *g *= ibg->accel_scale;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /* Wall datum g of the owned ghost cell (i, j, k), or its time derivative */
 PetscErrorCode FlucaFDIBGhostEvaluateDatum_Internal(FlucaFD fd, PetscReal t, PetscInt i, PetscInt j, PetscInt k, PetscBool dot, PetscScalar *g)
 {
@@ -277,6 +320,15 @@ PetscErrorCode FlucaFDIBGhostEvaluateDatum_Internal(FlucaFD fd, PetscReal t, Pet
   if (!ibg->neumann) {
     PetscCall(MeshIBEvaluateBodyVelocity_Internal(fd->mesh, rec->body, t, rec->x_w, dot, u));
     *g = u[ibg->vel_comp];
+  } else if (ibg->accel) {
+    if (!dot) PetscCall(BodyAccelerationDatum_Private(fd, rec, t, g));
+    else {
+      /* Scale step to avoid cancellation when |t| >> 1, as for domain boundary values */
+      h = FLUCAFD_FD_DOT_STEP * (PetscAbsReal(t) > 1. ? PetscAbsReal(t) : 1.);
+      PetscCall(BodyAccelerationDatum_Private(fd, rec, t + h, &vp));
+      PetscCall(BodyAccelerationDatum_Private(fd, rec, t - h, &vm));
+      *g = (vp - vm) / (2. * h);
+    }
   } else if (!dot) {
     if (ibg->fn) PetscCall(ibg->fn(fd->dim, t, rec->x_w, ibg->fn_ctx, g));
     else *g = 0.;
@@ -300,7 +352,8 @@ static PetscErrorCode FlucaFDView_IBGhost(FlucaFD fd, PetscViewer viewer)
   PetscFunctionBegin;
   PetscCall(PetscObjectTypeCompare((PetscObject)viewer, PETSCVIEWERASCII, &isascii));
   if (!isascii) PetscFunctionReturn(PETSC_SUCCESS);
-  if (ibg->neumann) PetscCall(PetscViewerASCIIPrintf(viewer, "  Wall condition: Neumann%s\n", ibg->fn ? "" : " (zero)"));
+  if (ibg->accel) PetscCall(PetscViewerASCIIPrintf(viewer, "  Wall condition: Neumann, body acceleration . n scaled by %g\n", (double)PetscRealPart(ibg->accel_scale)));
+  else if (ibg->neumann) PetscCall(PetscViewerASCIIPrintf(viewer, "  Wall condition: Neumann%s\n", ibg->fn ? "" : " (zero)"));
   else PetscCall(PetscViewerASCIIPrintf(viewer, "  Wall condition: Dirichlet, body velocity component %" PetscInt_FMT "\n", ibg->vel_comp));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -368,6 +421,7 @@ PetscErrorCode FlucaFDIBGhostSetDirichlet(FlucaFD fd, PetscInt vel_comp)
   PetscCheck(!fd->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Cannot change the wall condition after FlucaFDSetUp()");
   ibg           = (FlucaFD_IBGhost *)fd->data;
   ibg->neumann  = PETSC_FALSE;
+  ibg->accel    = PETSC_FALSE;
   ibg->vel_comp = vel_comp;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -383,9 +437,34 @@ PetscErrorCode FlucaFDIBGhostSetNeumann(FlucaFD fd, FlucaFDBCValueFn *fn, void *
   PetscCheck(!fd->setupcalled, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Cannot change the wall condition after FlucaFDSetUp()");
   ibg             = (FlucaFD_IBGhost *)fd->data;
   ibg->neumann    = PETSC_TRUE;
+  ibg->accel      = PETSC_FALSE;
   ibg->fn         = fn;
   ibg->fn_ctx     = ctx;
   ibg->fn_dot     = fn_dot;
   ibg->fn_dot_ctx = dot_ctx;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/* Wall value of n . grad u: scale (a_b . n) at the wall intercept, with n the unit wall normal pointing into the fluid and
+   a_b = dv_b/dt + (v_b . grad) v_b the Lagrangian acceleration of the ghost's body. With scale = -rho on the pressure,
+   this is the wall-acceleration part of the normal momentum equation, dp/dn = -rho a_b . n. Before FlucaFDSetUp() it
+   selects this wall condition; afterwards it is allowed only when this wall condition is selected, and then it changes
+   only the scale, not the weights. */
+PetscErrorCode FlucaFDIBGhostSetNeumannBodyAcceleration(FlucaFD fd, PetscScalar scale)
+{
+  FlucaFD_IBGhost *ibg;
+
+  PetscFunctionBegin;
+  PetscValidHeaderSpecificType(fd, FLUCAFD_CLASSID, 1, FLUCAFDIBGHOST);
+  PetscValidLogicalCollectiveScalar(fd, scale, 2);
+  ibg = (FlucaFD_IBGhost *)fd->data;
+  PetscCheck(!fd->setupcalled || ibg->accel, PetscObjectComm((PetscObject)fd), PETSC_ERR_ARG_WRONGSTATE, "Cannot change the wall condition after FlucaFDSetUp(); only the scale of a body acceleration wall condition may change");
+  ibg->neumann     = PETSC_TRUE;
+  ibg->accel       = PETSC_TRUE;
+  ibg->accel_scale = scale;
+  ibg->fn          = NULL;
+  ibg->fn_ctx      = NULL;
+  ibg->fn_dot      = NULL;
+  ibg->fn_dot_ctx  = NULL;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
