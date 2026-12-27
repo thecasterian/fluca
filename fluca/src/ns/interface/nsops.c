@@ -294,17 +294,21 @@ PetscErrorCode NSGetIBRows_Internal(NS ns, DMStagStencilLocation loc, PetscInt c
 /* With bodies (has_ib), overwrite the cell velocity and pressure entries of the state X by the extension of its FLUID
    values: GHOST entries become fd_ext_v[d] X and fd_ext_p X at ns->t (wall data included), SOLID entries zero, FLUID
    entries are kept. Face entries are untouched. The extension reads X only, so the order of the points does not matter.
-   No-op without has_ib. */
+   The density scale of the pressure datum is refreshed first, since the density may change after NSSetUp(). No-op
+   without has_ib. */
 PetscErrorCode NSIBExtendState_Internal(NS ns, Vec X)
 {
   const char *fields[2] = {PHYS_FIELD_VELOCITY, PHYS_FIELD_PRESSURE};
   PetscInt    dim, d, k;
+  PetscScalar rho;
   Vec         ext, xs, es;
   IS          is;
   DM          dm;
 
   PetscFunctionBegin;
   if (!ns->has_ib) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(PhysGetProperty(ns->phys, PHYS_PROPERTY_DENSITY, &rho));
+  PetscCall(FlucaFDIBGhostSetNeumannBodyAcceleration(ns->fd_ibghost_p, -rho));
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
   PetscCall(DMGetDimension(dm, &dim));
   PetscCall(DMGetGlobalVector(dm, &ext));

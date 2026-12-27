@@ -438,7 +438,10 @@ PetscErrorCode PCABFSetVelocityExtension(PC pc, Mat Ev)
 {
   PetscFunctionBegin;
   PetscValidHeaderSpecific(pc, PC_CLASSID, 1);
-  if (Ev) PetscValidHeaderSpecific(Ev, MAT_CLASSID, 2);
+  if (Ev) {
+    PetscValidHeaderSpecific(Ev, MAT_CLASSID, 2);
+    PetscCheckSameComm(pc, 1, Ev, 2);
+  }
   PetscTryMethod(pc, "PCABFSetVelocityExtension_C", (PC, Mat), (pc, Ev));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
