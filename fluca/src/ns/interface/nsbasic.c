@@ -164,12 +164,12 @@ static PetscErrorCode GetOutflowDirection_Private(NS ns, PetscInt *dir)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* With immersed bodies: no outflow face yet, and at least MESH_IB_GATHER_WIDTH (5) cells per rank in every direction,
-   the reach of the ghost-cell fit */
+/* With immersed bodies: no outflow face yet. The ghost-cell fit width per rank is checked by the Mesh. A body closer than
+   two cells to a non-periodic domain wall is not checked: the one-sided pressure gradient closure at the wall would read
+   a SOLID cell (p' = 0), so keep bodies at least two cells away from such walls. */
 static PetscErrorCode CheckBodies_Private(NS ns)
 {
-  PetscInt dim, nb, xm[3], d, mmin = PETSC_INT_MAX;
-  DM       dm;
+  PetscInt nb;
   Mesh     mesh;
 
   PetscFunctionBegin;
@@ -177,12 +177,6 @@ static PetscErrorCode CheckBodies_Private(NS ns)
   PetscCall(MeshGetNumBodies(mesh, &nb));
   if (!nb) PetscFunctionReturn(PETSC_SUCCESS);
   PetscCheck(ns->outflow_dir < 0, PetscObjectComm((PetscObject)ns), PETSC_ERR_SUP, "NS does not support immersed bodies with an outflow boundary yet");
-  PetscCall(PhysGetSolutionDM(ns->phys, &dm));
-  PetscCall(DMGetDimension(dm, &dim));
-  PetscCall(DMStagGetCorners(dm, NULL, NULL, NULL, &xm[0], &xm[1], &xm[2], NULL, NULL, NULL));
-  for (d = 0; d < dim; ++d) mmin = PetscMin(mmin, xm[d]);
-  PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &mmin, 1, MPIU_INT, MPI_MIN, PetscObjectComm((PetscObject)ns)));
-  PetscCheck(mmin >= 5, PetscObjectComm((PetscObject)ns), PETSC_ERR_ARG_SIZ, "Immersed bodies need at least 5 cells per rank in every direction (IB gather width 5)");
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
