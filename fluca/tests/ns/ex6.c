@@ -148,7 +148,12 @@ int main(int argc, char **argv)
   Mesh           mesh;
   Phys           phys;
   NS             ns;
-  Vec            P, R, ref;
+  Vec            P, R, ref, X, Y, Y0, Ev_x;
+  PetscRandom    rnd;
+  DM             sdm;
+  IS             is_vel;
+  Vec            ys, es;
+  PetscInt       dim, d;
   PhysBC         outflow        = {PHYS_BC_OUTFLOW, NULL, NULL, NULL, NULL};
   PetscBool      reject_outflow = PETSC_FALSE;
   PetscInt       nfluid, nsolid;
@@ -170,7 +175,7 @@ int main(int argc, char **argv)
     PetscCall(PetscPushErrorHandler(PetscReturnErrorHandler, NULL));
     ierr = NSSetUp(ns);
     PetscCall(PetscPopErrorHandler());
-    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "rejected: %d\n", ierr != PETSC_SUCCESS));
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "rejected: %d\n", ierr == PETSC_ERR_SUP));
   } else {
     PetscCall(NSSetUp(ns));
     PetscCall(VecDuplicate(ns->sol, &P));
@@ -186,6 +191,38 @@ int main(int argc, char **argv)
     PetscCheck(maxdiff <= 1e-12, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "negR p' differs from (-T)(Ev (G p')) + Gst p' at a FLUID face by %g", (double)maxdiff);
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "fluid faces checked: %" PetscInt_FMT "\n", nfluid));
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "solid faces: %" PetscInt_FMT "\n", nsolid));
+
+    /* Ev x against the velocity extension operators it is assembled from: fd_ext_v x minus fd_ext_v 0 (the wall data) */
+    PetscCall(PhysGetSolutionDM(phys, &sdm));
+    PetscCall(DMGetDimension(sdm, &dim));
+    PetscCall(VecDuplicate(ns->sol, &X));
+    PetscCall(VecDuplicate(ns->sol, &Y));
+    PetscCall(VecDuplicate(ns->sol, &Y0));
+    PetscCall(VecDuplicate(ns->sol, &Ev_x));
+    PetscCall(PetscRandomCreate(PETSC_COMM_WORLD, &rnd));
+    PetscCall(VecSetRandom(X, rnd));
+    PetscCall(VecZeroEntries(Y));
+    PetscCall(VecZeroEntries(Y0));
+    for (d = 0; d < dim; ++d) {
+      PetscCall(FlucaFDApply(ns->fd_ext_v[d], 0., sdm, sdm, X, Y));
+      PetscCall(FlucaFDApply(ns->fd_ext_v[d], 0., sdm, sdm, ns->zero, Y0));
+    }
+    PetscCall(VecAXPY(Y, -1., Y0));
+    PetscCall(MatMult(ns->Ev, X, Ev_x));
+    PetscCall(NSGetField(ns, PHYS_FIELD_VELOCITY, &is_vel));
+    PetscCall(VecGetSubVector(Y, is_vel, &ys));
+    PetscCall(VecGetSubVector(Ev_x, is_vel, &es));
+    PetscCall(VecAXPY(ys, -1., es));
+    PetscCall(VecNorm(ys, NORM_INFINITY, &nrm));
+    PetscCall(VecRestoreSubVector(Ev_x, is_vel, &es));
+    PetscCall(VecRestoreSubVector(Y, is_vel, &ys));
+    PetscCheck(nrm <= 1e-12, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Ev x differs from the velocity extension operators by %g", (double)nrm);
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Ev ok\n"));
+    PetscCall(PetscRandomDestroy(&rnd));
+    PetscCall(VecDestroy(&Ev_x));
+    PetscCall(VecDestroy(&Y0));
+    PetscCall(VecDestroy(&Y));
+    PetscCall(VecDestroy(&X));
 
     /* A constant p' has no gradient */
     PetscCall(FillPressure_Private(phys, PETSC_TRUE, P));
