@@ -17,7 +17,7 @@ static const char help[] = "2D circular Couette flow between two immersed cylind
                            "Options:\n"
                            "  -stag_grid_x <int>, -stag_grid_y <int> : grid cells per direction (default: 32 x 32)\n"
                            "  -from_rest                             : start from rest instead of the exact solution (default: false)\n"
-                           "  -ns_time_step_size <real>, -ns_max_time <real>, -ns_max_steps <int> : time stepping (default: 0.02, 10)\n";
+                           "  -ns_time_step_size <real>, -ns_max_time <real>, -ns_max_steps <int> : time stepping (default: 0.02, unlimited, unlimited; at least one of max time and max steps is required)\n";
 
 typedef struct {
   PetscReal R1, R2, Omega, rho, mu, a, b;

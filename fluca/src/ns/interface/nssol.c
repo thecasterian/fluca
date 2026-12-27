@@ -127,8 +127,9 @@ PetscErrorCode NSLoadSolution(NS ns, PetscViewer viewer)
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* The residual [(I - G_N) p]_k at the pinned GHOST pressure cell k for the pressure p of the solution: the Neumann ghost
-   relation that the pin replaces, so the measured mass leak through the walls of the bodies. Zero without bodies. */
+/* The residual [(I - G_N) p]_k at the pinned GHOST pressure cell k for the extrapolated pressure p^{n+1} of the solution at
+   ns->t: the Neumann ghost relation that the pin replaces, so the measured mass leak through the walls of the bodies.
+   Zero without bodies. The value is meaningless before the first step. */
 PetscErrorCode NSGetIBPinResidual(NS ns, PetscScalar *res)
 {
   DM          dm;
