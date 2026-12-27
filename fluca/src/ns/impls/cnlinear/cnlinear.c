@@ -479,7 +479,8 @@ static PetscErrorCode NSFormJacobian_CNLinear(NS ns, Vec x, Mat J)
                        GHOST                                     SOLID
    velocity rows       w_b g_d(t + dt), the wall data of G_D,d   0
    face rows           (faces are never GHOST)                   0
-   pressure rows       -[(I - G_N) q], on the total pressure     0
+   pressure rows       -[(I - G_N) q] with the datum at           0
+                       t + dt/2, on the total pressure
    NSFormFunction() then zeros the pinned GHOST pressure row. */
 static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
 {
@@ -527,7 +528,7 @@ static PetscErrorCode NSFormFunction_CNLinear(NS ns, Vec x, Vec f)
   }
   if (ns->has_ib) {
     PetscCall(VecZeroEntries(tmp));
-    PetscCall(FlucaFDApply(ns->fd_ibrows_p, t, dm, dm, q, tmp));
+    PetscCall(FlucaFDApply(ns->fd_ibrows_p, t + dt / 2., dm, dm, q, tmp));
     PetscCall(VecAXPY(f, -1., tmp));
   }
   PetscCall(DMRestoreGlobalVector(dm, &tmp));

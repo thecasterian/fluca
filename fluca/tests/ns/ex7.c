@@ -195,14 +195,16 @@ static PetscErrorCode CheckGhostVelocity_Private(NS ns, Vec f, PetscBool omega_t
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/* GHOST pressure rows other than the pin: f = -((I - G_N) q)(t), q = sol0 */
-static PetscErrorCode CheckGhostPressure_Private(NS ns, Vec f)
+/* GHOST pressure rows other than the pin: f = -((I - G_N) q)(t + dt/2), q = sol0, the time of p^{n+1/2}; with omega_t,
+   the datum at t differs somewhere */
+static PetscErrorCode CheckGhostPressure_Private(NS ns, Vec f, PetscBool omega_t)
 {
   DM             dm;
   Mesh           mesh;
   DMStagStencil *pts;
-  PetscScalar   *ref;
+  PetscScalar   *ref, *ref0;
   PetscInt       c_p, n, m, r;
+  PetscReal      maxdiff = 0.;
 
   PetscFunctionBeginUser;
   PetscCall(PhysGetSolutionDM(ns->phys, &dm));
@@ -213,13 +215,23 @@ static PetscErrorCode CheckGhostPressure_Private(NS ns, Vec f)
     if (pts[r].i == ns->pin.i && pts[r].j == ns->pin.j) continue;
     pts[m++] = pts[r];
   }
-  PetscCall(PetscMalloc1(m, &ref));
-  PetscCall(FlucaFDApplyAtPoints(ns->fd_ibrows_p, ns->t, dm, ns->sol0, m, pts, ref));
-  for (r = 0; r < m; ++r) ref[r] = -ref[r];
+  PetscCall(PetscMalloc2(m, &ref, m, &ref0));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_ibrows_p, ns->t + ns->dt / 2., dm, ns->sol0, m, pts, ref));
+  PetscCall(FlucaFDApplyAtPoints(ns->fd_ibrows_p, ns->t, dm, ns->sol0, m, pts, ref0));
+  for (r = 0; r < m; ++r) {
+    ref[r]  = -ref[r];
+    ref0[r] = -ref0[r];
+    maxdiff = PetscMax(maxdiff, PetscAbsScalar(ref[r] - ref0[r]));
+  }
   PetscCall(CheckValues_Private(dm, f, m, pts, ref, "GHOST pressure row"));
-  PetscCall(PetscFree(ref));
+  PetscCall(PetscFree2(ref, ref0));
   PetscCall(PetscFree(pts));
   PetscCall(PetscPrintf(PETSC_COMM_WORLD, "ghost pressure rows: ok\n"));
+  if (omega_t) {
+    PetscCallMPI(MPIU_Allreduce(MPI_IN_PLACE, &maxdiff, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD));
+    PetscCheck(maxdiff > 0., PETSC_COMM_WORLD, PETSC_ERR_PLIB, "GHOST pressure rows do not depend on the time of the datum");
+    PetscCall(PetscPrintf(PETSC_COMM_WORLD, "ghost pressure rows differ from those at t: ok\n"));
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -387,7 +399,7 @@ int main(int argc, char **argv)
   PetscCheck(ns->has_ib && !ns0->has_ib, PETSC_COMM_WORLD, PETSC_ERR_PLIB, "Unexpected IB set-up");
 
   PetscCall(CheckGhostVelocity_Private(ns, f, omega_t));
-  PetscCall(CheckGhostPressure_Private(ns, f));
+  PetscCall(CheckGhostPressure_Private(ns, f, omega_t));
   PetscCall(CheckZeroRows_Private(ns, f));
   PetscCall(CheckFarFluid_Private(ns, f, f0));
   PetscCall(CheckExtension_Private(ns));
